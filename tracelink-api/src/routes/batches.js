@@ -1,78 +1,137 @@
+const crypto = require("crypto");
 const express = require("express");
 const multer = require("multer");
-const { parse } = require("csv-parse/sync");
 const prisma = require("../lib/prisma");
+const { parseUrlFile } = require("../lib/parseUrlFile");
+const { normalizeUrl } = require("../lib/normalizeUrl");
+const { getCurrentUserId } = require("../lib/currentUser");
 
 const router = express.Router();
-const upload = multer({ storage: multer.memoryStorage() });
-
-// Cleans up a raw URL string so duplicates can be detected reliably.
-function normalizeUrl(raw) {
-  try {
-    const u = new URL(raw.trim());
-    u.hash = "";
-    let normalized = u.toString();
-    if (normalized.endsWith("/")) normalized = normalized.slice(0, -1);
-    return normalized.toLowerCase();
-  } catch {
-    return null; // not a valid URL at all
-  }
-}
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
+});
 
 // POST /api/batches
-// Accepts a CSV upload, extracts URLs, normalizes them, flags duplicates,
-// and stores everything as a new URL_BATCH. Does NOT start scanning yet.
+// Accepts a CSV or XLSX upload (URLs only), normalizes every row, flags
+// invalid and duplicate rows, and stores a URL_BATCH. Does NOT start scanning.
 router.post("/batches", upload.single("file"), async (req, res) => {
   if (!req.file) {
-    return res.status(400).json({ error: "A CSV file is required (field name: file)" });
+    return res.status(400).json({ error: "A CSV or XLSX file is required (field name: file)" });
   }
 
-  let records;
+  let parsed;
   try {
-    records = parse(req.file.buffer, { columns: false, skip_empty_lines: true });
+    parsed = await parseUrlFile(req.file);
   } catch (err) {
-    return res.status(400).json({ error: "Could not parse the uploaded file as CSV" });
+    if (err.code === "UNSUPPORTED_FILE_TYPE") {
+      return res.status(400).json({ error: err.message });
+    }
+    return res.status(400).json({ error: "Could not read the uploaded file. Check that it is a valid CSV or XLSX." });
   }
 
-  const rawUrls = records.map((row) => row[0]).filter(Boolean);
-
-  if (rawUrls.length === 0) {
+  if (parsed.rows.length === 0) {
     return res.status(400).json({ error: "No URLs found in the uploaded file" });
   }
 
-  const seen = new Set();
-  const urlRows = [];
-  for (const raw of rawUrls) {
-    const normalized = normalizeUrl(raw);
-    if (!normalized) continue; // skip anything that isn't a valid URL
-
-    const isDuplicate = seen.has(normalized);
-    if (!isDuplicate) seen.add(normalized);
-
-    urlRows.push({ original: raw, normalized, isDuplicate });
-  }
-
-  const batch = await prisma.uRL_BATCH.create({
-    data: {
-      BAT_FileName: req.file.originalname,
-      BAT_FileType: req.file.mimetype || "text/csv",
-      BAT_TotalURLs: urlRows.length,
-      urls: {
-        create: urlRows.map((u) => ({
-          URL_Original: u.original,
-          URL_Normalized: u.normalized,
-          URL_IsDuplicate: u.isDuplicate,
-        })),
-      },
-    },
-    include: { urls: true },
+  // Classify each row: VALID, INVALID, or DUPLICATE (of the first occurrence).
+  const firstSeen = new Map(); // fingerprint -> index in `rows`
+  const rows = parsed.rows.map((row, index) => {
+    const result = normalizeUrl(row.raw);
+    if (!result.normalized) {
+      return {
+        sourceRowNumber: row.rowNumber,
+        originalUrl: row.raw,
+        normalizedUrl: null,
+        urlFingerprint: null,
+        inputStatus: "INVALID",
+        invalidReason: result.reason,
+        isProcessable: false,
+        duplicateOfIndex: null,
+      };
+    }
+    const fingerprint = crypto.createHash("sha256").update(result.normalized).digest("hex");
+    const canonicalIndex = firstSeen.get(fingerprint);
+    if (canonicalIndex === undefined) firstSeen.set(fingerprint, index);
+    const isDuplicate = canonicalIndex !== undefined;
+    return {
+      sourceRowNumber: row.rowNumber,
+      originalUrl: row.raw,
+      normalizedUrl: result.normalized,
+      urlFingerprint: fingerprint,
+      inputStatus: isDuplicate ? "DUPLICATE" : "VALID",
+      invalidReason: null,
+      isProcessable: !isDuplicate,
+      duplicateOfIndex: isDuplicate ? canonicalIndex : null,
+    };
   });
 
+  const validCount = rows.filter((r) => r.inputStatus === "VALID").length;
+  const invalidCount = rows.filter((r) => r.inputStatus === "INVALID").length;
+  const duplicateCount = rows.filter((r) => r.inputStatus === "DUPLICATE").length;
+
+  const userId = await getCurrentUserId();
+
+  const batch = await prisma.$transaction(
+    async (tx) => {
+      const created = await tx.urlBatch.create({
+        data: {
+          uploadedByUserId: userId,
+          batchName: req.file.originalname.replace(/\.[^.]+$/, "").slice(0, 150),
+          sourceFilename: req.file.originalname.slice(0, 255),
+          sourceFileType: parsed.fileType,
+          totalRows: rows.length,
+          validCount,
+          invalidCount,
+          duplicateCount,
+        },
+      });
+
+      // createManyAndReturn keeps insertion order, so index i = rows[i].
+      const inserted = await tx.url.createManyAndReturn({
+        data: rows.map((r) => ({
+          urlBatchId: created.id,
+          sourceRowNumber: r.sourceRowNumber,
+          originalUrl: r.originalUrl,
+          normalizedUrl: r.normalizedUrl,
+          urlFingerprint: r.urlFingerprint,
+          inputStatus: r.inputStatus,
+          invalidReason: r.invalidReason,
+          isProcessable: r.isProcessable,
+        })),
+        select: { id: true, sourceRowNumber: true },
+      });
+      const idByRow = new Map(inserted.map((u) => [u.sourceRowNumber, u.id]));
+
+      // Point each duplicate at its first (canonical) occurrence.
+      const dupsByCanonical = new Map();
+      rows.forEach((r) => {
+        if (r.duplicateOfIndex === null) return;
+        const canonicalId = idByRow.get(rows[r.duplicateOfIndex].sourceRowNumber);
+        const list = dupsByCanonical.get(canonicalId) ?? [];
+        list.push(idByRow.get(r.sourceRowNumber));
+        dupsByCanonical.set(canonicalId, list);
+      });
+      for (const [canonicalId, dupIds] of dupsByCanonical) {
+        await tx.url.updateMany({
+          where: { id: { in: dupIds } },
+          data: { duplicateOfUrlId: canonicalId },
+        });
+      }
+
+      return created;
+    },
+    { timeout: 30000 }
+  );
+
   return res.status(201).json({
-    batchId: batch.BAT_ID,
-    fileName: batch.BAT_FileName,
-    totalUrls: batch.BAT_TotalURLs,
-    duplicateCount: urlRows.filter((u) => u.isDuplicate).length,
+    batchId: batch.id,
+    fileName: batch.sourceFilename,
+    fileType: batch.sourceFileType,
+    totalUrls: batch.totalRows,
+    validCount,
+    invalidCount,
+    duplicateCount,
   });
 });
 

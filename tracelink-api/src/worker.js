@@ -26,6 +26,7 @@ function classifyStatus(status) {
 async function checkUrl(url) {
   let currentUrl = url;
   let redirectCount = 0;
+  const startedAt = Date.now();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
@@ -50,6 +51,9 @@ async function checkUrl(url) {
         finalUrl: currentUrl,
         redirectCount,
         errorType: null,
+        errorDetail: null,
+        responseTimeMs: Date.now() - startedAt,
+        contentType: (response.headers.get("content-type") || "").slice(0, 120) || null,
       };
     }
 
@@ -60,6 +64,9 @@ async function checkUrl(url) {
       finalUrl: currentUrl,
       redirectCount,
       errorType: "TOO_MANY_REDIRECTS",
+      errorDetail: `More than ${MAX_REDIRECTS} redirects`,
+      responseTimeMs: Date.now() - startedAt,
+      contentType: null,
     };
   } catch (err) {
     clearTimeout(timeout);
@@ -70,6 +77,9 @@ async function checkUrl(url) {
       finalUrl: currentUrl,
       redirectCount,
       errorType,
+      errorDetail: String(err.message || err).slice(0, 500),
+      responseTimeMs: Date.now() - startedAt,
+      contentType: null,
     };
   }
 }
@@ -78,15 +88,30 @@ async function checkUrl(url) {
 // marks the job COMPLETED. This is what flips the status your
 // dashboard will show.
 async function maybeCompleteJob(jobId) {
-  const job = await prisma.sCAN_JOB.findUnique({ where: { SCN_ID: jobId } });
-  const completedCount = await prisma.sCAN_RESULT.count({
-    where: { SCAN_JOB_SCN_ID: jobId, RES_CheckedAt: { not: null } },
+  const job = await prisma.scanJob.findUnique({ where: { id: jobId } });
+  const completedCount = await prisma.scanResult.count({
+    where: { scanJobId: jobId, checkedAt: { not: null } },
   });
 
-  if (completedCount >= job.SCN_TotalURLs) {
-    await prisma.sCAN_JOB.update({
-      where: { SCN_ID: jobId },
-      data: { SCN_Status: "COMPLETED", SCN_CompletedAt: new Date() },
+  if (completedCount >= job.totalUrls && job.scanStatus !== "COMPLETED") {
+    // Fill in the summary counts once, at completion, instead of
+    // incrementing them per URL (avoids write contention between workers).
+    const successCount = await prisma.scanResult.count({
+      where: { scanJobId: jobId, technicalStatus: "OPERATIONAL" },
+    });
+    await prisma.scanJob.update({
+      where: { id: jobId },
+      data: {
+        scanStatus: "COMPLETED",
+        completedAt: new Date(),
+        processedCount: completedCount,
+        successCount,
+        failedCount: completedCount - successCount,
+      },
+    });
+    await prisma.urlBatch.update({
+      where: { id: job.urlBatchId },
+      data: { batchStatus: "COMPLETED" },
     });
   }
 }
@@ -99,16 +124,19 @@ const worker = new Worker(
 
     const result = await checkUrl(url);
 
-    await prisma.sCAN_RESULT.create({
+    await prisma.scanResult.create({
       data: {
-        SCAN_JOB_SCN_ID: jobId,
-        URL_URL_ID: urlId,
-        RES_HTTPStatus: result.httpStatus,
-        RES_StatusLabel: result.statusLabel,
-        RES_FinalURL: result.finalUrl,
-        RES_RedirectCount: result.redirectCount,
-        RES_ErrorType: result.errorType,
-        RES_CheckedAt: new Date(),
+        scanJobId: jobId,
+        urlId,
+        technicalStatus: result.statusLabel,
+        httpStatusCode: result.httpStatus,
+        finalUrl: result.finalUrl,
+        redirectCount: result.redirectCount,
+        failureType: result.errorType,
+        failureDetail: result.errorDetail,
+        responseTimeMs: result.responseTimeMs,
+        contentType: result.contentType,
+        checkedAt: new Date(),
       },
     });
 

@@ -21,9 +21,10 @@ function NewScan({ onStartScan, isScanning = false }) {
       return;
     }
 
-    if (!file.name.toLowerCase().endsWith(".csv")) {
+    const lowerName = file.name.toLowerCase();
+    if (!lowerName.endsWith(".csv") && !lowerName.endsWith(".xlsx")) {
       setSelectedFile(null);
-      setError("Please select a CSV file.");
+      setError("Please select a CSV or XLSX file.");
       return;
     }
 
@@ -42,7 +43,7 @@ function NewScan({ onStartScan, isScanning = false }) {
 
   async function handleStartScan() {
     if (!selectedFile) {
-      setError("Select a CSV file before starting a scan.");
+      setError("Select a CSV or XLSX file before starting a scan.");
       return;
     }
 
@@ -66,7 +67,7 @@ function NewScan({ onStartScan, isScanning = false }) {
           <h1>New Scan</h1>
 
           <p>
-            Upload a CSV file containing URLs to initiate a batch scan.
+            Upload a CSV or XLSX file containing URLs to initiate a batch scan.
           </p>
         </div>
       </section>
@@ -77,7 +78,7 @@ function NewScan({ onStartScan, isScanning = false }) {
             <h3>Upload URL Batch</h3>
 
             <p>
-              Upload a CSV file containing the URLs you want TraceLink to
+              Upload a CSV or XLSX file containing the URLs you want TraceLink to
               validate.
             </p>
           </div>
@@ -86,7 +87,7 @@ function NewScan({ onStartScan, isScanning = false }) {
         <input
           ref={fileInputRef}
           type="file"
-          accept=".csv,text/csv"
+          accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           onChange={handleFileChange}
           hidden
         />
@@ -101,7 +102,7 @@ function NewScan({ onStartScan, isScanning = false }) {
               <strong>Upload URL batch</strong>
 
               <p>
-                Select a CSV file containing the URLs you want to scan.
+                Select a CSV or XLSX file containing the URLs you want to scan.
               </p>
             </div>
 
@@ -112,7 +113,7 @@ function NewScan({ onStartScan, isScanning = false }) {
               disabled={isScanning}
             >
               <FileText size={16} />
-              Choose CSV
+              Choose File
             </button>
           </div>
         ) : (
@@ -150,7 +151,7 @@ function NewScan({ onStartScan, isScanning = false }) {
         {selectedFile && (
           <div className="upload-ready">
             <CheckCircle2 size={18} />
-            <span>CSV ready for batch processing</span>
+            <span>File ready for batch processing</span>
           </div>
         )}
 

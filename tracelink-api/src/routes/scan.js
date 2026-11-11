@@ -1,132 +1,141 @@
 const express = require("express");
 const prisma = require("../lib/prisma");
 const { scanQueue } = require("../queue/queue");
+const { getCurrentUserId } = require("../lib/currentUser");
 
 const router = express.Router();
 
+// POST /api/batches/:batchId/scan
 router.post("/batches/:batchId/scan", async (req, res) => {
   const batchId = Number(req.params.batchId);
+  if (!Number.isInteger(batchId)) {
+    return res.status(400).json({ error: "Invalid batch ID" });
+  }
 
-  const batch = await prisma.uRL_BATCH.findUnique({
-    where: { BAT_ID: batchId },
-    include: { urls: true },
+  const batch = await prisma.urlBatch.findUnique({
+    where: { id: batchId },
+    include: { urls: { where: { isProcessable: true } } },
   });
 
   if (!batch) {
     return res.status(404).json({ error: "Batch not found" });
   }
+  if (batch.urls.length === 0) {
+    return res.status(400).json({ error: "No eligible URLs to scan in this batch" });
+  }
 
-  const job = await prisma.sCAN_JOB.create({
+  const userId = await getCurrentUserId();
+
+  const job = await prisma.scanJob.create({
     data: {
-      URL_BATCH_BAT_ID: batch.BAT_ID,
-      SCN_TotalURLs: batch.urls.length,
-      SCN_Status: "PROCESSING",
-      SCN_StartedAt: new Date(),
+      urlBatchId: batch.id,
+      initiatedByUserId: userId,
+      totalUrls: batch.urls.length,
+      scanStatus: "PROCESSING",
+      startedAt: new Date(),
     },
   });
 
-  // One task per URL. addBulk keeps this fast even for large batches.
+  // One task per eligible URL. addBulk keeps this fast for large batches.
   await scanQueue.addBulk(
     batch.urls.map((url) => ({
       name: "validate-url",
-      data: { jobId: job.SCN_ID, urlId: url.URL_ID, url: url.URL_Normalized },
+      data: { jobId: job.id, urlId: url.id, url: url.normalizedUrl },
     }))
   );
 
-  await prisma.uRL_BATCH.update({
-    where: { BAT_ID: batch.BAT_ID },
-    data: { BAT_Status: "PROCESSING" },
+  await prisma.urlBatch.update({
+    where: { id: batch.id },
+    data: { batchStatus: "PROCESSING" },
   });
 
-  // Respond immediately — the whole point of the queue.
+  // Respond immediately: the whole point of the queue.
   return res.status(202).json({
-    jobId: job.SCN_ID,
-    batchId: batch.BAT_ID,
-    totalUrls: job.SCN_TotalURLs,
-    status: job.SCN_Status,
+    jobId: job.id,
+    batchId: batch.id,
+    totalUrls: job.totalUrls,
+    status: job.scanStatus,
   });
 });
 
 // GET /api/jobs/:jobId
-// Progress is computed by counting finished SCAN_RESULT rows, not a
-// shared counter field — this is the pattern that avoids the write-
-// contention issue we identified earlier for SCAN_JOB.
+// Progress is computed by counting finished SCAN_RESULT rows rather than
+// incrementing a shared counter, which avoids write contention between
+// concurrent workers. The job's count columns are filled in once at completion.
 router.get("/jobs/:jobId", async (req, res) => {
   const jobId = Number(req.params.jobId);
+  if (!Number.isInteger(jobId)) {
+    return res.status(400).json({ error: "Invalid job ID" });
+  }
 
-  const job = await prisma.sCAN_JOB.findUnique({ where: { SCN_ID: jobId } });
+  const job = await prisma.scanJob.findUnique({ where: { id: jobId } });
   if (!job) {
     return res.status(404).json({ error: "Job not found" });
   }
 
-  const completedCount = await prisma.sCAN_RESULT.count({
-    where: { SCAN_JOB_SCN_ID: jobId, RES_CheckedAt: { not: null } },
+  const completedCount = await prisma.scanResult.count({
+    where: { scanJobId: jobId, checkedAt: { not: null } },
   });
 
   return res.json({
-    jobId: job.SCN_ID,
-    status: job.SCN_Status,
-    totalUrls: job.SCN_TotalURLs,
+    jobId: job.id,
+    status: job.scanStatus,
+    totalUrls: job.totalUrls,
     completedUrls: completedCount,
   });
 });
 
 // GET /api/jobs/:jobId/results
 router.get("/jobs/:jobId/results", async (req, res) => {
-    const jobId = Number(req.params.jobId);
+  const jobId = Number(req.params.jobId);
+  if (!Number.isInteger(jobId)) {
+    return res.status(400).json({ error: "Invalid job ID" });
+  }
 
-    if (!Number.isInteger(jobId)) {
-        return res.status(400).json({ error: "Invalid job ID" });
-    }
+  const job = await prisma.scanJob.findUnique({
+    where: { id: jobId },
+    include: {
+      batch: true,
+      results: {
+        include: { url: true },
+        orderBy: { id: "asc" },
+      },
+    },
+  });
 
-    const job = await prisma.sCAN_JOB.findUnique({
-        where: {
-            SCN_ID: jobId,
-        },
-        include: {
-            batch: true,
-            results: {
-                include: {
-                    url: true,
-                },
-                orderBy: {
-                    RES_ID: "asc",
-                },
-            },
-        },
-    });
+  if (!job) {
+    return res.status(404).json({ error: "Job not found" });
+  }
 
-    if (!job) {
-        return res.status(404).json({ error: "Job not found" });
-    }
+  // The response shape is unchanged from the earlier prototype so the
+  // frontend keeps working.
+  return res.json({
+    jobId: job.id,
+    batchId: job.urlBatchId,
+    fileName: job.batch.sourceFilename,
+    status: job.scanStatus,
+    totalUrls: job.totalUrls,
+    startedAt: job.startedAt,
+    completedAt: job.completedAt,
 
-    return res.json({
-        jobId: job.SCN_ID,
-        batchId: job.URL_BATCH_BAT_ID,
-        fileName: job.batch.BAT_FileName,
-        status: job.SCN_Status,
-        totalUrls: job.SCN_TotalURLs,
-        startedAt: job.SCN_StartedAt,
-        completedAt: job.SCN_CompletedAt,
-
-        results: job.results.map((result) => ({
-            resultId: result.RES_ID,
-
-            url: {
-                id: result.url.URL_ID,
-                original: result.url.URL_Original,
-                normalized: result.url.URL_Normalized,
-                isDuplicate: result.url.URL_IsDuplicate,
-            },
-
-            httpStatus: result.RES_HTTPStatus,
-            statusLabel: result.RES_StatusLabel,
-            finalUrl: result.RES_FinalURL,
-            redirectCount: result.RES_RedirectCount,
-            errorType: result.RES_ErrorType,
-            checkedAt: result.RES_CheckedAt,
-        })),
-    });
+    results: job.results.map((result) => ({
+      resultId: result.id,
+      url: {
+        id: result.url.id,
+        original: result.url.originalUrl,
+        normalized: result.url.normalizedUrl,
+        isDuplicate: result.url.inputStatus === "DUPLICATE",
+      },
+      httpStatus: result.httpStatusCode,
+      statusLabel: result.technicalStatus,
+      finalUrl: result.finalUrl,
+      redirectCount: result.redirectCount,
+      errorType: result.failureType,
+      responseTimeMs: result.responseTimeMs,
+      contentType: result.contentType,
+      checkedAt: result.checkedAt,
+    })),
+  });
 });
 
 module.exports = router;
