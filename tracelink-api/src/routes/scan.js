@@ -2,6 +2,8 @@ const express = require("express");
 const prisma = require("../lib/prisma");
 const { scanQueue } = require("../queue/queue");
 const { getCurrentUserId } = require("../lib/currentUser");
+const { getJobRows, parseFilters } = require("../lib/jobRows");
+const { buildCsv, buildXlsx } = require("../lib/buildExport");
 
 const router = express.Router();
 
@@ -85,57 +87,83 @@ router.get("/jobs/:jobId", async (req, res) => {
   });
 });
 
-// GET /api/jobs/:jobId/results
+// GET /api/jobs/:jobId/results?status=A,B&q=text
+// Returns every row of the uploaded file (valid, invalid and duplicate) with
+// this job's scan result attached where one exists. Optional filters narrow
+// `results`; `summary` always describes the whole job.
 router.get("/jobs/:jobId/results", async (req, res) => {
   const jobId = Number(req.params.jobId);
   if (!Number.isInteger(jobId)) {
     return res.status(400).json({ error: "Invalid job ID" });
   }
 
-  const job = await prisma.scanJob.findUnique({
-    where: { id: jobId },
-    include: {
-      batch: true,
-      results: {
-        include: { url: true },
-        orderBy: { id: "asc" },
-      },
-    },
-  });
-
-  if (!job) {
+  const data = await getJobRows(jobId, parseFilters(req.query));
+  if (!data) {
     return res.status(404).json({ error: "Job not found" });
   }
+  const { job, rows, summary } = data;
 
-  // The response shape is unchanged from the earlier prototype so the
-  // frontend keeps working.
   return res.json({
     jobId: job.id,
     batchId: job.urlBatchId,
     fileName: job.batch.sourceFilename,
     status: job.scanStatus,
-    totalUrls: job.totalUrls,
+    totalUrls: job.totalUrls, // URLs eligible for scanning
     startedAt: job.startedAt,
     completedAt: job.completedAt,
-
-    results: job.results.map((result) => ({
-      resultId: result.id,
-      url: {
-        id: result.url.id,
-        original: result.url.originalUrl,
-        normalized: result.url.normalizedUrl,
-        isDuplicate: result.url.inputStatus === "DUPLICATE",
-      },
-      httpStatus: result.httpStatusCode,
-      statusLabel: result.technicalStatus,
-      finalUrl: result.finalUrl,
-      redirectCount: result.redirectCount,
-      errorType: result.failureType,
-      responseTimeMs: result.responseTimeMs,
-      contentType: result.contentType,
-      checkedAt: result.checkedAt,
-    })),
+    summary,
+    results: rows,
   });
+});
+
+// GET /api/jobs/:jobId/export?format=csv|xlsx&status=A,B&q=text
+// Downloads the rows that match the filters (all rows when none are given).
+router.get("/jobs/:jobId/export", async (req, res) => {
+  const jobId = Number(req.params.jobId);
+  if (!Number.isInteger(jobId)) {
+    return res.status(400).json({ error: "Invalid job ID" });
+  }
+  const format = String(req.query.format || "csv").toLowerCase();
+  if (format !== "csv" && format !== "xlsx") {
+    return res.status(400).json({ error: "format must be csv or xlsx" });
+  }
+
+  try {
+    const filters = parseFilters(req.query);
+    const data = await getJobRows(jobId, filters);
+    if (!data) {
+      return res.status(404).json({ error: "Job not found" });
+    }
+    if (data.summary.totalRows === 0) {
+      return res.status(400).json({ error: "No results available to export" });
+    }
+    if (data.rows.length === 0) {
+      return res.status(400).json({ error: "No matching results to export" });
+    }
+
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filename = `tracelink-job-${jobId}-${stamp}.${format}`;
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+
+    if (format === "csv") {
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      return res.send(buildCsv(data.rows));
+    }
+
+    const wb = await buildXlsx({ ...data, filters });
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    await wb.xlsx.write(res);
+    return res.end();
+  } catch (err) {
+    console.error("Export failed:", err);
+    if (!res.headersSent) {
+      return res.status(500).json({ error: "Export generation failed" });
+    }
+    return res.end();
+  }
 });
 
 module.exports = router;

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   History,
   Link2,
@@ -11,7 +12,21 @@ import {
   Search,
 } from "lucide-react";
 
-import { getJobResults } from "../services/api";
+import { downloadJobExport, getJobResults } from "../services/api";
+
+const STATUS_OPTIONS = [
+  "OPERATIONAL",
+  "BROKEN",
+  "RESTRICTED",
+  "CLIENT_ERROR",
+  "SERVER_ERROR",
+  "TIMEOUT",
+  "NETWORK_ERROR",
+  "TOO_MANY_REDIRECTS",
+  "INVALID",
+  "DUPLICATE",
+  "PENDING",
+];
 
 function ScanResults({ jobId, onJobChange }) {
   const [job, setJob] = useState(null);
@@ -19,6 +34,24 @@ function ScanResults({ jobId, onJobChange }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [jobIdInput, setJobIdInput] = useState("");
+
+  const [statusFilter, setStatusFilter] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [exportingFormat, setExportingFormat] = useState("");
+  const [exportError, setExportError] = useState("");
+
+  // Apply the search text shortly after the user stops typing.
+  useEffect(() => {
+    const timeoutId = setTimeout(() => {
+      setSearchTerm(searchInput.trim());
+    }, 300);
+
+    return () => clearTimeout(timeoutId);
+  }, [searchInput]);
+
+  const activeFilters = { status: statusFilter, q: searchTerm };
+  const hasActiveFilters = Boolean(statusFilter || searchTerm);
 
   useEffect(() => {
     if (!jobId) {
@@ -34,7 +67,10 @@ function ScanResults({ jobId, onJobChange }) {
 
     async function loadResults() {
       try {
-        const data = await getJobResults(jobId);
+        const data = await getJobResults(jobId, {
+          status: statusFilter,
+          q: searchTerm,
+        });
 
         if (cancelled) {
           return;
@@ -73,7 +109,7 @@ function ScanResults({ jobId, onJobChange }) {
       cancelled = true;
       clearInterval(intervalId);
     };
-  }, [jobId]);
+  }, [jobId, statusFilter, searchTerm]);
 
   function handleViewJob(event) {
     event.preventDefault();
@@ -89,15 +125,32 @@ function ScanResults({ jobId, onJobChange }) {
     onJobChange(parsedJobId);
   }
 
-  const operationalCount = results.filter(
-    (result) => result.statusLabel === "OPERATIONAL"
-  ).length;
+  async function handleExport(format) {
+    setExportError("");
+    setExportingFormat(format);
 
-  const issueCount = results.filter(
-    (result) =>
-      result.statusLabel &&
-      result.statusLabel !== "OPERATIONAL"
-  ).length;
+    try {
+      await downloadJobExport(jobId, format, activeFilters);
+    } catch (err) {
+      setExportError(err.message || "Failed to export scan report.");
+    } finally {
+      setExportingFormat("");
+    }
+  }
+
+  function handleClearFilters() {
+    setStatusFilter("");
+    setSearchInput("");
+    setSearchTerm("");
+  }
+
+  // Summary counts always describe the whole job, not the filtered table.
+  const summary = job?.summary;
+  const operationalCount = summary?.byStatus?.OPERATIONAL ?? 0;
+  const issueCount = Math.max(
+    (summary?.scannedCount ?? 0) - operationalCount,
+    0
+  );
 
   return (
     <div className="content-wrap">
@@ -211,11 +264,11 @@ function ScanResults({ jobId, onJobChange }) {
               </div>
 
               <div className="metric-value">
-                {job.totalUrls ?? 0}
+                {summary?.totalRows ?? 0}
               </div>
 
               <div className="metric-detail">
-                URLs in this scan
+                Rows in the uploaded file
               </div>
             </div>
 
@@ -306,9 +359,17 @@ function ScanResults({ jobId, onJobChange }) {
               </div>
 
               <div>
-                <span>Processed: </span>
+                <span>Scanned: </span>
                 <strong>
-                  {results.length} / {job.totalUrls ?? 0}
+                  {summary?.scannedCount ?? 0} / {job.totalUrls ?? 0}
+                </strong>
+              </div>
+
+              <div>
+                <span>Not scanned: </span>
+                <strong>
+                  {summary?.invalidCount ?? 0} invalid,{" "}
+                  {summary?.duplicateCount ?? 0} duplicate
                 </strong>
               </div>
             </div>
@@ -324,8 +385,8 @@ function ScanResults({ jobId, onJobChange }) {
                 <h2>Technical Validation Results</h2>
 
                 <p className="panel-subtitle">
-                  HTTP status, redirects, duplicates, and errors
-                  detected during the scan.
+                  Every row of the uploaded file, including invalid
+                  and duplicate entries that were not scanned.
                 </p>
               </div>
 
@@ -337,14 +398,93 @@ function ScanResults({ jobId, onJobChange }) {
               )}
             </div>
 
+            <div className="results-toolbar">
+              <input
+                type="search"
+                placeholder="Search URLs"
+                value={searchInput}
+                onChange={(event) =>
+                  setSearchInput(event.target.value)
+                }
+              />
+
+              <select
+                value={statusFilter}
+                onChange={(event) =>
+                  setStatusFilter(event.target.value)
+                }
+              >
+                <option value="">All statuses</option>
+
+                {STATUS_OPTIONS.map((status) => (
+                  <option key={status} value={status}>
+                    {status}
+                  </option>
+                ))}
+              </select>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={handleClearFilters}
+                >
+                  Clear filters
+                </button>
+              )}
+
+              <div className="results-toolbar-actions">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={Boolean(exportingFormat)}
+                  onClick={() => handleExport("csv")}
+                >
+                  <Download size={16} />
+                  {exportingFormat === "csv"
+                    ? "Exporting..."
+                    : "Export CSV"}
+                </button>
+
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={Boolean(exportingFormat)}
+                  onClick={() => handleExport("xlsx")}
+                >
+                  <Download size={16} />
+                  {exportingFormat === "xlsx"
+                    ? "Exporting..."
+                    : "Export XLSX"}
+                </button>
+              </div>
+            </div>
+
+            {hasActiveFilters && (
+              <p className="results-toolbar-note">
+                Exports include only the rows matching the current
+                filters.
+              </p>
+            )}
+
+            {exportError && (
+              <p className="results-toolbar-error">{exportError}</p>
+            )}
+
             {results.length === 0 ? (
               <div className="empty-state">
                 <Clock size={28} />
 
-                <h3>No results available yet</h3>
+                <h3>
+                  {hasActiveFilters
+                    ? "No matching results"
+                    : "No results available yet"}
+                </h3>
 
                 <p>
-                  Results will appear as URLs are processed.
+                  {hasActiveFilters
+                    ? "Try a different search or status filter."
+                    : "Results will appear as URLs are processed."}
                 </p>
               </div>
             ) : (
@@ -352,30 +492,36 @@ function ScanResults({ jobId, onJobChange }) {
                 <table className="results-table">
                   <thead>
                     <tr>
+                      <th>Row</th>
                       <th>Original URL</th>
                       <th>HTTP</th>
                       <th>Status</th>
                       <th>Final URL</th>
                       <th>Redirects</th>
-                      <th>Duplicate</th>
-                      <th>Error</th>
+                      <th>Note</th>
                       <th>Checked At</th>
                     </tr>
                   </thead>
 
                   <tbody>
                     {results.map((result) => (
-                      <tr key={result.resultId}>
+                      <tr key={result.urlId}>
+                        <td>{result.rowNumber}</td>
+
                         <td>
                           <div className="url-cell">
-                            <a
-                              href={result.url?.original}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              {result.url?.original ?? "—"}
-                              <ExternalLink size={13} />
-                            </a>
+                            {result.inputStatus === "INVALID" ? (
+                              <span>{result.originalUrl}</span>
+                            ) : (
+                              <a
+                                href={result.normalizedUrl || result.originalUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {result.originalUrl}
+                                <ExternalLink size={13} />
+                              </a>
+                            )}
                           </div>
                         </td>
 
@@ -388,12 +534,12 @@ function ScanResults({ jobId, onJobChange }) {
                         <td>
                           <span
                             className={`status-tag ${
-                              result.statusLabel
-                                ? result.statusLabel.toLowerCase()
+                              result.status
+                                ? result.status.toLowerCase()
                                 : ""
                             }`}
                           >
-                            {result.statusLabel ?? "UNKNOWN"}
+                            {result.status ?? "UNKNOWN"}
                           </span>
                         </td>
 
@@ -415,17 +561,16 @@ function ScanResults({ jobId, onJobChange }) {
                         </td>
 
                         <td>
-                          {result.redirectCount ?? 0}
+                          {result.redirectCount ?? "—"}
                         </td>
 
                         <td>
-                          {result.url?.isDuplicate
-                            ? "Yes"
-                            : "No"}
-                        </td>
-
-                        <td>
-                          {result.errorType ?? "—"}
+                          {result.invalidReason ||
+                            (result.duplicateOfRow
+                              ? `Duplicate of row ${result.duplicateOfRow}`
+                              : null) ||
+                            result.failureType ||
+                            "—"}
                         </td>
 
                         <td>
