@@ -838,3 +838,13 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .results-toolbar-note { margin: 0; padding: 0 16px 10px; color: var(--muted); font-size: 10px; }
 .results-toolbar-error { margin: 0; padding: 0 16px 10px; color: var(--coral); font-size: 11px; }
 @media (max-width: 720px) { .results-toolbar-actions { margin-left: 0; width: 100%; } .results-toolbar-actions .button { flex: 1; } }
+
+/* Scan results: view tabs and page-analysis findings */
+.results-tabs { display: flex; gap: 6px; padding: 0 16px 12px; }
+.results-tabs button { min-height: 30px; padding: 0 12px; color: var(--muted); background: transparent; border: 1px solid var(--line-strong); border-radius: 4px; font-size: 11px; font-weight: 600; cursor: pointer; }
+.results-tabs button:hover { color: var(--text); }
+.results-tabs button.active { color: #09201c; background: var(--teal); border-color: var(--teal); }
+.meta-cell { max-width: 280px; }
+.not-analyzed { color: var(--subtle); font-size: 11px; }
+.finding-tag { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 7px; color: var(--amber); background: rgba(244,201,121,.09); border-radius: 3px; font-size: 10px; white-space: nowrap; }
+.finding-ok { color: var(--lime); font-size: 10px; }

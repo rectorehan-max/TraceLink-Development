@@ -28,6 +28,19 @@ const STATUS_OPTIONS = [
   "PENDING",
 ];
 
+const FINDING_OPTIONS = [
+  { value: "MISSING_TITLE", label: "Missing title" },
+  { value: "MISSING_META_DESCRIPTION", label: "Missing meta description" },
+  { value: "MISSING_H1", label: "Missing H1" },
+  { value: "MULTIPLE_H1", label: "Multiple H1" },
+  { value: "INSUFFICIENT_CONTENT", label: "Insufficient content" },
+  { value: "ANALYSIS_FAILED", label: "Analysis failed" },
+];
+
+const FINDING_LABELS = Object.fromEntries(
+  FINDING_OPTIONS.map((option) => [option.value, option.label])
+);
+
 function ScanResults({ jobId, onJobChange }) {
   const [job, setJob] = useState(null);
   const [results, setResults] = useState([]);
@@ -36,6 +49,8 @@ function ScanResults({ jobId, onJobChange }) {
   const [jobIdInput, setJobIdInput] = useState("");
 
   const [statusFilter, setStatusFilter] = useState("");
+  const [findingFilter, setFindingFilter] = useState("");
+  const [view, setView] = useState("technical");
   const [searchInput, setSearchInput] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [exportingFormat, setExportingFormat] = useState("");
@@ -50,8 +65,14 @@ function ScanResults({ jobId, onJobChange }) {
     return () => clearTimeout(timeoutId);
   }, [searchInput]);
 
-  const activeFilters = { status: statusFilter, q: searchTerm };
-  const hasActiveFilters = Boolean(statusFilter || searchTerm);
+  const activeFilters = {
+    status: statusFilter,
+    finding: findingFilter,
+    q: searchTerm,
+  };
+  const hasActiveFilters = Boolean(
+    statusFilter || findingFilter || searchTerm
+  );
 
   useEffect(() => {
     if (!jobId) {
@@ -69,6 +90,7 @@ function ScanResults({ jobId, onJobChange }) {
       try {
         const data = await getJobResults(jobId, {
           status: statusFilter,
+          finding: findingFilter,
           q: searchTerm,
         });
 
@@ -109,7 +131,7 @@ function ScanResults({ jobId, onJobChange }) {
       cancelled = true;
       clearInterval(intervalId);
     };
-  }, [jobId, statusFilter, searchTerm]);
+  }, [jobId, statusFilter, findingFilter, searchTerm]);
 
   function handleViewJob(event) {
     event.preventDefault();
@@ -140,6 +162,7 @@ function ScanResults({ jobId, onJobChange }) {
 
   function handleClearFilters() {
     setStatusFilter("");
+    setFindingFilter("");
     setSearchInput("");
     setSearchTerm("");
   }
@@ -366,6 +389,11 @@ function ScanResults({ jobId, onJobChange }) {
               </div>
 
               <div>
+                <span>Pages analyzed: </span>
+                <strong>{summary?.analyzedCount ?? 0}</strong>
+              </div>
+
+              <div>
                 <span>Not scanned: </span>
                 <strong>
                   {summary?.invalidCount ?? 0} invalid,{" "}
@@ -382,11 +410,13 @@ function ScanResults({ jobId, onJobChange }) {
                   URL RESULTS
                 </span>
 
-                <h2>Technical Validation Results</h2>
+                <h2>URL Results</h2>
 
                 <p className="panel-subtitle">
                   Every row of the uploaded file, including invalid
                   and duplicate entries that were not scanned.
+                  Webpage analysis exists only for pages that were
+                  retrieved.
                 </p>
               </div>
 
@@ -401,7 +431,7 @@ function ScanResults({ jobId, onJobChange }) {
             <div className="results-toolbar">
               <input
                 type="search"
-                placeholder="Search URLs"
+                placeholder="Search URLs or page titles"
                 value={searchInput}
                 onChange={(event) =>
                   setSearchInput(event.target.value)
@@ -419,6 +449,22 @@ function ScanResults({ jobId, onJobChange }) {
                 {STATUS_OPTIONS.map((status) => (
                   <option key={status} value={status}>
                     {status}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={findingFilter}
+                onChange={(event) =>
+                  setFindingFilter(event.target.value)
+                }
+              >
+                <option value="">All findings</option>
+
+                {FINDING_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label} (
+                    {summary?.findings?.[option.value] ?? 0})
                   </option>
                 ))}
               </select>
@@ -471,6 +517,24 @@ function ScanResults({ jobId, onJobChange }) {
               <p className="results-toolbar-error">{exportError}</p>
             )}
 
+            <div className="results-tabs">
+              <button
+                type="button"
+                className={view === "technical" ? "active" : ""}
+                onClick={() => setView("technical")}
+              >
+                Technical results
+              </button>
+
+              <button
+                type="button"
+                className={view === "page" ? "active" : ""}
+                onClick={() => setView("page")}
+              >
+                Page analysis
+              </button>
+            </div>
+
             {results.length === 0 ? (
               <div className="empty-state">
                 <Clock size={28} />
@@ -483,9 +547,77 @@ function ScanResults({ jobId, onJobChange }) {
 
                 <p>
                   {hasActiveFilters
-                    ? "Try a different search or status filter."
+                    ? "Try a different search, status or finding filter."
                     : "Results will appear as URLs are processed."}
                 </p>
+              </div>
+            ) : view === "page" ? (
+              <div className="table-scroll">
+                <table className="results-table">
+                  <thead>
+                    <tr>
+                      <th>Row</th>
+                      <th>Original URL</th>
+                      <th>Title</th>
+                      <th>Meta description</th>
+                      <th>H1</th>
+                      <th>Links</th>
+                      <th>Forms</th>
+                      <th>Findings</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {results.map((result) => (
+                      <tr key={result.urlId}>
+                        <td>{result.rowNumber}</td>
+
+                        <td>
+                          <div className="url-cell">
+                            <span>{result.originalUrl}</span>
+                          </div>
+                        </td>
+
+                        {result.analysisStatus ? (
+                          <>
+                            <td>{result.pageTitle ?? "—"}</td>
+
+                            <td className="meta-cell">
+                              {result.metaDescription ?? "—"}
+                            </td>
+
+                            <td>{result.h1Count ?? "—"}</td>
+                            <td>{result.linkCount ?? "—"}</td>
+                            <td>{result.formCount ?? "—"}</td>
+
+                            <td>
+                              {result.findings.length === 0 ? (
+                                <span className="finding-ok">
+                                  No issues found
+                                </span>
+                              ) : (
+                                result.findings.map((finding) => (
+                                  <span
+                                    key={finding}
+                                    className="finding-tag"
+                                  >
+                                    {FINDING_LABELS[finding] ?? finding}
+                                  </span>
+                                ))
+                              )}
+                            </td>
+                          </>
+                        ) : (
+                          <td colSpan={6} className="not-analyzed">
+                            {result.status === "OPERATIONAL"
+                              ? "Not analyzed (the page is not HTML)"
+                              : "Not analyzed (page was not retrieved)"}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             ) : (
               <div className="table-scroll">
