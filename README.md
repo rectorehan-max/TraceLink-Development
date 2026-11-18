@@ -1,861 +1,422 @@
-# TraceLink Prototype
+# Working Development of TraceLink
 
-TraceLink is an automated SEO URL validation and web content analysis platform. This prototype currently focuses on two primary use cases:
+# Running TraceLink Locally (from a fresh `git clone` of `main`)
 
-- **UC-3 — Initiate Batch Scan**
-- **UC-6 — Review Dashboard Results**
+Repository: https://github.com/rectorehan-max/TraceLink-Development
 
-The prototype allows a user to upload a CSV file containing URLs, prepare a URL batch, initiate asynchronous URL validation, monitor scan progress, and review persisted technical validation results.
+This guide was written against the `main` branch at commit `9480d9b` ("added filter search and export reports", 2026-11-11). The repo's own `README.md` still describes an older version of the prototype (CSV only, older page names), so follow this guide instead.
 
-## Current Prototype Features
-
-The current prototype supports:
-
-- CSV URL batch upload
-- URL extraction
-- URL normalization
-- Duplicate URL detection
-- Batch scan creation
-- Asynchronous URL processing using BullMQ
-- HTTP status validation
-- Redirect detection and counting
-- Final URL detection
-- Timeout and network error handling
-- Scan result persistence
-- Scan progress monitoring
-- Scan result retrieval by Scan Job ID
-- Simple React dashboard for reviewing scan results
-
-The prototype currently supports **CSV files only**.
+Commands are written for **Windows (PowerShell or Command Prompt)** first. Differences for macOS/Linux are in [Section 12](#12-macoslinux-differences).
 
 ---
 
-# Project Structure
+## 0. What you are about to run
 
-```text
-tracelink-prototype/
-│
-├── tracelink-api/
-│   ├── prisma/
-│   │   └── schema.prisma
-│   │
-│   ├── src/
-│   │   ├── index.js
-│   │   ├── worker.js
-│   │   │
-│   │   ├── lib/
-│   │   │   └── prisma.js
-│   │   │
-│   │   ├── queue/
-│   │   │   └── queue.js
-│   │   │
-│   │   └── routes/
-│   │       ├── batches.js
-│   │       └── scan.js
-│   │
-│   ├── .env
-│   ├── package.json
-│   └── package-lock.json
-│
-├── tracelink-web/
-│   ├── src/
-│   │   ├── components/
-│   │   │   └── Sidebar.jsx
-│   │   │
-│   │   ├── pages/
-│   │   │   ├── InitiateBatchScan.jsx
-│   │   │   └── ViewResults.jsx
-│   │   │
-│   │   ├── App.jsx
-│   │   └── main.jsx
-│   │
-│   ├── package.json
-│   └── package-lock.json
-│
-└── README.md
+TraceLink has **five moving parts**. Four must be running at the same time for a scan to work.
+
+| # | Part | What it is | Where it runs | Port |
+|---|------|------------|---------------|------|
+| 1 | PostgreSQL | Stores batches, URLs, scan jobs, scan results | Your machine (or Docker) | 5432 |
+| 2 | Redis | The job queue (BullMQ) | Your machine (Docker/WSL) or Upstash cloud | 6379 |
+| 3 | API | Express server: upload, start scan, results, export | `tracelink-api` | 3000 |
+| 4 | Worker | Background process that actually checks each URL | `tracelink-api` | none |
+| 5 | Web app | React/Vite front end | `tracelink-web` | 5173 |
+
+You will use **three terminal windows** for the API, the Worker and the Web app, plus PostgreSQL and Redis running in the background.
+
+```
+Browser (5173) -> API (3000) -> PostgreSQL
+                      |
+                      +-> Redis queue -> Worker -> websites being checked
+                                           |
+                                           +-> PostgreSQL (saves results)
 ```
 
 ---
 
-# Requirements
+## 1. Prerequisites
 
-Before running TraceLink, install the following software.
+Install these first. After installing, **close and reopen your terminal** so the new commands are found.
 
-## 1. Node.js
+| Software | Version needed | Check with | Notes |
+|----------|----------------|------------|-------|
+| Git | any recent | `git --version` | https://git-scm.com/downloads |
+| Node.js | **22.13 or newer** (22 LTS recommended). 20.19+ also works for the app, but use 22 if you can. | `node --version` | https://nodejs.org. Older versions fail: the front end (Vite 8) needs 20.19+/22.12+ and the Redis client (ioredis 6) needs 20+. |
+| npm | comes with Node | `npm --version` | |
+| PostgreSQL | 14 or newer (16 is fine) | `psql --version` | Or use Docker, see Section 4 |
+| Redis | 6.2 or newer | | Upstash (cloud), Docker, or WSL, see Section 5 |
 
-Node.js is required for both the frontend and backend.
+Optional but recommended: **Docker Desktop** (https://www.docker.com/products/docker-desktop). It gives you PostgreSQL and Redis with one command each and nothing to configure. If you do not want Docker, install PostgreSQL normally and use Upstash for Redis.
 
-Check whether Node.js is installed:
+> **Tip (Windows):** do not clone into a OneDrive-synced folder such as `Documents`. OneDrive can corrupt `node_modules` while npm is writing files, which causes strange errors like `Cannot find module '../helpers/isPropertyKey'`. A plain folder like `C:\dev` is safer.
+
+---
+
+## 2. Clone the repository (main branch)
 
 ```bash
-node --version
+cd C:\dev
+git clone https://github.com/rectorehan-max/TraceLink-Development.git
+cd TraceLink-Development
+git branch --show-current
 ```
 
-Also verify npm:
+The last command should print `main`. If it prints something else:
 
 ```bash
-npm --version
+git checkout main
 ```
 
-If both commands return version numbers, Node.js and npm are available.
+The folder contains two separate Node projects:
 
-## 2. PostgreSQL
-
-PostgreSQL is used as the main database for the prototype.
-
-Each developer using a local PostgreSQL installation should create a database named:
-
-```text
-tracelink_sprint
+```
+TraceLink-Development/
+├── tracelink-api/     <- backend (API + Worker + Prisma)
+└── tracelink-web/     <- frontend (React + Vite)
 ```
 
-The PostgreSQL database stores:
-
-- URL batches
-- URLs
-- Scan jobs
-- Scan results
-
-## 3. Redis
-
-TraceLink uses Redis with BullMQ as the queue for asynchronous URL scanning.
-
-The current development Redis instance is hosted using Upstash.
-
-A local Redis installation is therefore **not required** when using the provided development Redis URL.
-
-The Redis connection URL will be provided privately to authorized team members and must not be committed to GitHub.
+**Each project has its own `package.json`, its own `npm install`, and its own terminal.** Almost every setup error comes from running a command in the wrong folder. Always check that your prompt ends in `tracelink-api` or `tracelink-web`.
 
 ---
 
-# Main Dependencies
+## 3. Install dependencies
 
-The exact package versions are defined in each project's `package.json` and `package-lock.json`. Running `npm install` will install the required versions automatically.
-
-## Backend
-
-The backend uses:
-
-- Node.js
-- Express
-- CORS
-- Multer
-- csv-parse
-- Prisma
-- `@prisma/client`
-- BullMQ
-- ioredis
-- dotenv
-- PostgreSQL
-
-## Frontend
-
-The frontend uses:
-
-- React
-- Vite
-- JavaScript
-- ESLint
-
-You do **not** need to manually install each npm package individually.
-
----
-
-# Installation
-
-## 1. Clone the Repository
-
-Clone the TraceLink prototype repository:
-
-```bash
-git clone <repository-url>
-```
-
-Enter the project directory:
-
-```bash
-cd tracelink-prototype
-```
-
----
-
-# Backend Setup
-
-## 2. Install Backend Dependencies
-
-Enter the API directory:
+Install both projects. This downloads `node_modules` (it is not stored in git).
 
 ```bash
 cd tracelink-api
+npm install
+cd ..\tracelink-web
+npm install
+cd ..
 ```
 
-Install the dependencies:
+`npm install` may print "deprecated" warnings and a vulnerability count. These come from `exceljs`'s older sub-dependencies and are harmless for local use. **Do not run `npm audit fix --force`**, because it can break packages.
+
+---
+
+## 4. PostgreSQL
+
+You need an **empty database** named `tracelink_sprint` (the name the team uses; you can pick another, just keep the same name in `.env` later).
+
+### Option A: PostgreSQL installed on Windows
+
+1. Install PostgreSQL from https://www.postgresql.org/download/windows/ . Remember the password you set for the `postgres` user. Keep the default port `5432`.
+2. Create the database. Either:
+   - **pgAdmin:** open pgAdmin, right-click **Databases**, choose **Create > Database**, name it `tracelink_sprint`, save. Or
+   - **psql** (if `psql` is on your PATH): `psql -U postgres -c "CREATE DATABASE tracelink_sprint;"`
+
+### Option B: PostgreSQL in Docker (no install, easy to delete)
 
 ```bash
-npm install
+docker run -d --name tracelink-postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=tracelink_sprint -p 5432:5432 -v tracelink-pgdata:/var/lib/postgresql/data --restart unless-stopped postgres:16
 ```
 
-Do not copy or commit the `node_modules` directory. `npm install` recreates it using the project's package files.
+This creates the database for you. With this option your connection string is:
+
+```
+postgresql://postgres:postgres@localhost:5432/tracelink_sprint?schema=public
+```
+
+Check it is running with `docker ps`. You should see `tracelink-postgres`.
 
 ---
 
-# PostgreSQL Setup
+## 5. Redis
 
-## 3. Create the Local Database
+Redis is the job queue. Without it, the API cannot start scans and the Worker cannot receive them. Pick **one** option.
 
-Make sure PostgreSQL is running.
+### Option A: Docker (recommended, no expiry)
 
-Create a PostgreSQL database named:
-
-```text
-tracelink_sprint
+```bash
+docker run -d --name tracelink-redis -p 6379:6379 --restart unless-stopped redis:7
+docker exec -it tracelink-redis redis-cli ping
 ```
 
-For example, using `psql`:
+The second command should reply `PONG`. Your Redis URL is:
 
-```sql
-CREATE DATABASE tracelink_sprint;
+```
+redis://localhost:6379
 ```
 
-You may also create the database using pgAdmin or another PostgreSQL administration tool.
+(Note `redis://` with one `s`, because there is no TLS locally.)
 
-Each developer using local PostgreSQL will have their own copy of `tracelink_sprint`.
+### Option B: Upstash (free cloud Redis)
+
+1. Create an account at https://console.upstash.com and create a **Redis** database. Pick a nearby region (Singapore is closest to the Philippines).
+2. Open the database and copy the **TCP / ioredis** connection string. It looks like:
+   `rediss://default:<password>@<name>.upstash.io:6379`
+   (Note `rediss://` with two `s`, because Upstash requires TLS.)
+3. Do **not** use the REST URL or REST token. They will not work with BullMQ.
+
+> **Warning:** free Upstash databases can be archived or deleted after a period of inactivity. When that happens you will see `getaddrinfo ENOTFOUND <name>.upstash.io` errors in the API and Worker. The fix is to restore or create a new database and put the new URL in `.env` (see Troubleshooting).
+
+### Option C: Redis inside WSL
+
+In PowerShell run `wsl --install` and restart. In the Ubuntu terminal run `sudo apt update && sudo apt install redis-server -y` then `sudo service redis-server start`. Your Redis URL is `redis://localhost:6379`. You must run the `service ... start` command again after each reboot.
 
 ---
 
-# Environment Variables
+## 6. Create the `.env` file for the API
 
-## 4. Create `.env`
+The repo does **not** contain a `.env` file (it is git-ignored on purpose because it holds passwords). You must create it yourself.
 
-Inside:
+It goes in **`tracelink-api`**, and the file name is exactly `.env` (a dot at the start, no `.txt` at the end).
 
-```text
-tracelink-api/
+From the `TraceLink-Development` folder:
+
+```bash
+cd tracelink-api
+notepad .env
 ```
 
-create a file named:
-
-```text
-.env
-```
-
-The file should contain:
+Click **Yes** when Notepad offers to create the file. Paste this, then change the values for your setup:
 
 ```env
-DATABASE_URL="postgresql://POSTGRES_USERNAME:POSTGRES_PASSWORD@localhost:5432/tracelink_sprint"
-
-REDIS_URL="REDIS_URL_PROVIDED_PRIVATELY"
-
-PORT=3000
+DATABASE_URL="postgresql://postgres:YOUR_POSTGRES_PASSWORD@localhost:5432/tracelink_sprint?schema=public"
+REDIS_URL="redis://localhost:6379"
 ```
 
-Replace:
+Fill it in like this:
 
-```text
-POSTGRES_USERNAME
-```
+| Variable | Docker setup | Native PostgreSQL / Upstash setup |
+|----------|--------------|-----------------------------------|
+| `DATABASE_URL` | `postgresql://postgres:postgres@localhost:5432/tracelink_sprint?schema=public` | Use your own `postgres` password and database name |
+| `REDIS_URL` | `redis://localhost:6379` | The Upstash `rediss://...` string (Option B above) |
 
-and:
+Optional extra variable: `PORT=3000` (the API already defaults to 3000).
 
-```text
-POSTGRES_PASSWORD
-```
+Rules for this file:
 
-with the credentials for your local PostgreSQL installation.
+- Keep the double quotes around values.
+- If your password contains special characters such as `@ : / # ? %`, URL-encode them (for example `@` becomes `%40`), otherwise the connection string breaks.
+- **Never commit `.env` or share it.** It contains secrets. It is already listed in `.gitignore`.
+- **Notepad gotcha:** if Windows saved it as `.env.txt`, the app will not see it. In File Explorer, enable *View > File name extensions* and rename it to `.env`. You can also create it from PowerShell: `New-Item .env -ItemType File`.
 
-For example:
-
-```env
-DATABASE_URL="postgresql://postgres:yourpassword@localhost:5432/tracelink_sprint"
-```
-
-The actual `REDIS_URL` will be shared privately and should be placed directly into the `.env` file.
-
-### Important
-
-Never commit the real `.env` file to GitHub.
-
-Make sure the backend `.gitignore` contains:
-
-```gitignore
-node_modules/
-.env
-```
-
-A safe `.env.example` may instead be committed:
-
-```env
-DATABASE_URL="postgresql://username:password@localhost:5432/tracelink_sprint"
-REDIS_URL="rediss://your-redis-connection-url"
-PORT=3000
-```
-
-The example file must not contain real passwords or Redis credentials.
+Both the API and the Worker read this same file, so they will always point to the same database and queue. (If they ever point to different Redis instances, scans will start but never finish.)
 
 ---
 
-# Prisma Setup
+## 7. Set up the database tables (Prisma)
 
-## 5. Generate the Prisma Client
-
-From inside `tracelink-api`, run:
+Still inside **`tracelink-api`**:
 
 ```bash
 npx prisma generate
+npx prisma migrate deploy
 ```
 
-This generates the Prisma Client based on:
+- `generate` creates the Prisma client code from `prisma/schema.prisma`.
+- `migrate deploy` applies the migration that is committed in the repo (`prisma/migrations/20261111025434_init`) and creates all the tables: `user`, `url_batch`, `url`, `scan_job`, `scan_result`.
 
-```text
-prisma/schema.prisma
-```
+Expected result of the second command: `1 migration found in prisma/migrations` followed by `All migrations have been successfully applied.`
 
-## 6. Create the Prototype Database Tables
+Use `migrate deploy` for a fresh clone. (`migrate dev` is only for when you are changing the schema and need to create a new migration.)
 
-For the current prototype, synchronize the local PostgreSQL database with the Prisma schema:
+Optional: look at the (empty) tables in a browser with `npx prisma studio`.
 
-```bash
-npx prisma db push
-```
-
-This creates the tables required by the prototype in `tracelink_sprint`.
-
-The current prototype database includes the main models:
-
-```text
-URL_BATCH
-URL
-SCAN_JOB
-SCAN_RESULT
-```
-
-To inspect the database using Prisma Studio:
-
-```bash
-npx prisma studio
-```
+> Always run `npx prisma ...` from inside `tracelink-api` **after** `npm install`. If you run it elsewhere, `npx` may download a different, much newer Prisma and fail with `CLI.COMMAND_MOVED`. This project uses Prisma **5.22**; `npx prisma --version` should show `prisma : 5.22.x`.
 
 ---
 
-# Running TraceLink
+## 8. Start everything (three terminals)
 
-TraceLink currently consists of three running processes:
+Open **three** terminal windows. Keep them open while you use the app.
 
-1. API Service
-2. Worker Service
-3. Web Frontend
-
-It is recommended to open three terminals.
-
----
-
-## Terminal 1 — Start the API
-
-Navigate to:
+### Terminal 1: the API
 
 ```bash
-cd tracelink-api
-```
-
-Run:
-
-```bash
+cd C:\dev\TraceLink-Development\tracelink-api
 node src/index.js
 ```
 
-The terminal should display:
+Expected output:
 
-```text
+```
+◇ injected env (2) from .env
 TraceLink API listening on port 3000
 ```
 
-To verify that the API is running, open:
+(`npm start` also works and runs `prisma migrate deploy` before starting the API.)
 
-```text
-http://localhost:3000/health
-```
+Quick check: open http://localhost:3000/health in a browser. You should see `{"status":"ok"}`.
 
-The expected response is:
-
-```json
-{
-    "status": "ok"
-}
-```
-
----
-
-## Terminal 2 — Start the Worker
-
-From `tracelink-api`, run:
+### Terminal 2: the Worker
 
 ```bash
-node src/worker.js
+cd C:\dev\TraceLink-Development\tracelink-api
+npm run worker
 ```
 
-The terminal should display:
+Expected output:
 
-```text
+```
+◇ injected env (2) from .env
 Worker Service listening for jobs...
 ```
 
-The worker consumes URL-validation tasks from the BullMQ queue and performs the actual HTTP validation.
+If either terminal fills with `getaddrinfo ENOTFOUND` or `ECONNREFUSED` lines, Redis is not reachable. See Troubleshooting.
 
-During a scan, output similar to the following should appear:
-
-```text
-Checking: https://example.com
-Checking: https://github.com
-Checking: https://www.google.com
-✅ Job 1 done
-✅ Job 2 done
-✅ Job 3 done
-```
-
-A completed BullMQ job means that the URL-processing task completed. It does not necessarily mean that the URL itself was operational. The actual technical result is stored in PostgreSQL and displayed through the View Results page.
-
----
-
-## Terminal 3 — Start the Frontend
-
-Navigate to:
+### Terminal 3: the Web app
 
 ```bash
-cd tracelink-web
-```
-
-Install the frontend dependencies if this is the first time running the project:
-
-```bash
-npm install
-```
-
-Start Vite:
-
-```bash
+cd C:\dev\TraceLink-Development\tracelink-web
 npm run dev
 ```
 
-The frontend should become available at:
+Expected output includes `Local: http://localhost:5173/`. Open that address in your browser.
 
-```text
-http://localhost:5173
-```
+The web app talks to `http://localhost:3000/api` by default. Only if your API runs somewhere else, create `tracelink-web/.env` containing `VITE_API_BASE_URL=http://<host>:<port>/api` and restart `npm run dev`.
 
 ---
 
-# Using the Prototype
+## 9. Smoke test (confirm it all works)
 
-## Initiate Batch Scan
+1. Create a file called `tracelink-test.csv` anywhere (for example on your Desktop) with this content:
 
-Open the TraceLink frontend and select:
+   ```
+   URL
+   https://example.com
+   https://www.wikipedia.org
+   example.org/
+   https://EXAMPLE.com/
+   not a url
+   ftp://files.example.com/x
+   https://httpbin.org/status/404
+   https://httpbin.org/redirect/2
+   ```
 
-```text
-Initiate Batch Scan
-```
+   (You can also open it in Excel and save as `.xlsx`; both formats work.)
 
-Select a CSV file containing URLs.
+2. In the web app, open **New Scan**, choose the file, and start the scan. You are taken to **Scan Results**.
+3. Watch the Worker terminal. You should see lines like `Checking: https://example.com` and `Job 1 done`.
+4. Expected results on the page:
 
-Example:
+   | Item | Expected |
+   |------|----------|
+   | Total URLs (rows in file) | 8 |
+   | Scanned | 5 / 5 |
+   | Not scanned | 2 invalid, 1 duplicate |
+   | Row 5 (`https://EXAMPLE.com/`) | DUPLICATE, "Duplicate of row 2" |
+   | Rows 6 and 7 | INVALID with a reason |
+   | `httpbin.org/status/404` | BROKEN (HTTP 404) |
+   | `httpbin.org/redirect/2` | OPERATIONAL, 2 redirects |
 
-```csv
-https://example.com
-https://www.google.com
-https://github.com
-https://example.com/
-https://example.com
-```
+   Row numbers count the header as row 1. `httpbin.org` is a public test site that is sometimes slow or down; if those two rows show `TIMEOUT` or `NETWORK_ERROR` it is the website, not TraceLink.
 
-Click:
+5. Try the **search box** and the **status dropdown**, then **Export CSV** and **Export XLSX**. The file downloads with all rows (or only the filtered rows if a filter is active). The XLSX has a `Summary` sheet and a `Results` sheet.
 
-```text
-Upload CSV
-```
-
-TraceLink will:
-
-1. Parse the CSV.
-2. Extract the URLs.
-3. Normalize the URLs.
-4. Identify duplicates.
-5. Create a URL batch.
-6. Store the prepared URL records in PostgreSQL.
-
-The frontend will display information such as:
-
-```text
-Batch ID: 1
-File: test-urls.csv
-Total URLs: 5
-Duplicates: 2
-```
-
-Click:
-
-```text
-Start Scan
-```
-
-The API creates a Scan Job and publishes URL-processing tasks to BullMQ.
-
-The Worker Service then performs the technical URL validation.
-
-The frontend displays scan progress:
-
-```text
-Job ID: 1
-Status: PROCESSING
-
-Progress: 43 / 100
-43%
-```
-
-Once every URL has been processed:
-
-```text
-Status: COMPLETED
-
-Progress: 100 / 100
-100%
-```
-
-Remember the **Scan Job ID**, since it can be used to retrieve the scan results.
+If all of that works, your setup is correct.
 
 ---
 
-# View Results
+## 10. What the prototype does right now
 
-Select:
+Working:
 
-```text
-View Results
-```
+- Upload a **CSV or XLSX** file of URLs (first column; optional header row such as `URL`, `Link`, `Website`)
+- URL cleanup: bare domains get `https://`, invalid and duplicate rows are stored and labeled
+- Start a scan; the Worker checks each URL (HTTP status, redirects, final URL, timeouts, network errors)
+- View results, search by URL, filter by status
+- Export results to CSV or XLSX (including invalid and duplicate rows, clearly labeled)
 
-Enter the Scan Job ID.
+Not built yet (these pages are visual mock-ups): Overview, Reports, Analytics, Workspace, Manual Review, Support Queue. There is also **no login**: every batch is attributed to an auto-created development user (`dev@tracelink.local`). AI evaluation, page analysis, caching, workspaces and manual review are not implemented.
 
-For example:
-
-```text
-Scan Job ID: 1
-```
-
-Click:
-
-```text
-View Results
-```
-
-The dashboard retrieves the persisted results from the API.
-
-The dashboard displays information including:
-
-- Original URL
-- HTTP status
-- Technical status
-- Final URL
-- Redirect count
-- Duplicate status
-- Error type
-- Checked time
-
-Possible technical status values currently include:
-
-```text
-OPERATIONAL
-RESTRICTED
-BROKEN
-CLIENT_ERROR
-SERVER_ERROR
-TIMEOUT
-NETWORK_ERROR
-TOO_MANY_REDIRECTS
-UNKNOWN
-```
-
-A Scan Job marked `COMPLETED` means that all URLs in the job have finished processing.
-
-It does **not** mean that all URLs are operational.
-
-For example:
-
-```text
-Scan Status: COMPLETED
-
-100 URLs processed
-
-82 OPERATIONAL
-5 BROKEN
-4 SERVER_ERROR
-9 NETWORK_ERROR
-```
-
-is still a successfully completed scan.
+Limits: `.xls` (old Excel) files are rejected, uploads are capped at 10 MB, and each URL check times out after 10 seconds.
 
 ---
 
-# How the Prototype Works
+## 11. Day-to-day use
 
-The current architecture is approximately:
+### Starting again later
 
-```text
-                 React Frontend
-                 localhost:5173
-                       |
-                       | HTTP
-                       v
-                  Express API
-                 localhost:3000
-                  /          \
-                 /            \
-                v              v
-          PostgreSQL       BullMQ Queue
-                               |
-                               v
-                         Upstash Redis
-                               |
-                               v
-                         Worker Service
-                               |
-                               | HTTP requests
-                               v
-                         Target Websites
-                               |
-                               v
-                         Scan Results
-                               |
-                               v
-                          PostgreSQL
-```
+1. Make sure PostgreSQL and Redis are running (Docker Desktop open, or Upstash database active).
+2. Start the API, Worker and Web app in three terminals (Section 8).
 
-PostgreSQL is the persistent data store.
+### After the API or Worker code changes
 
-Redis is **not** the primary TraceLink database. Redis is used by BullMQ to coordinate asynchronous scanning jobs.
+The API and Worker do not auto-reload. Stop (`Ctrl+C`) and start again. For auto-restart while developing you can run `node --watch src/index.js` and `node --watch src/worker.js`.
 
----
-
-# Important Redis Development Note
-
-The provided Upstash Redis URL connects everyone using it to the **same Redis instance and BullMQ queue**.
-
-Developers do not need to create Redis locally when using this connection.
-
-However, be careful when multiple developers use the shared Redis instance while using separate local PostgreSQL databases.
-
-For example:
-
-```text
-Developer A
-Local PostgreSQL A
-       |
-Worker A ----\
-             \
-              Shared Upstash Redis
-             /
-Worker B ----/
-       |
-Local PostgreSQL B
-Developer B
-```
-
-BullMQ may give a task created by Developer A's API to Developer B's worker.
-
-Because the workers would be connected to different local PostgreSQL databases, this can cause incorrect or failed result persistence.
-
-### Recommended Prototype Testing
-
-When using the shared development Redis URL with separate local PostgreSQL databases:
-
-- Prefer having only one developer actively running/testing the worker at a time.
-- Stop unused worker processes when another teammate is testing.
-- Avoid simultaneously submitting independent scans from multiple local databases.
-
-For fully independent simultaneous development, each developer should use a separate Redis instance/queue.
-
-Alternatively, a future shared development environment can use both:
-
-```text
-Shared PostgreSQL
-+
-Shared Redis
-```
-
-which allows multiple worker instances to safely consume the same queue.
-
----
-
-# Resetting the Development Database
-
-If you want to completely reset the local PostgreSQL prototype database, run:
+### Getting updates from GitHub
 
 ```bash
-npx prisma migrate reset
-```
-
-**Warning:** This deletes the existing development data.
-
-If the project is currently being synchronized using `prisma db push` rather than migrations, the database may instead be reset manually and synchronized again using:
-
-```bash
-npx prisma db push
-```
-
-Do not reset a database containing data that needs to be preserved.
-
----
-
-# Common Problems
-
-## API cannot connect to PostgreSQL
-
-Check:
-
-```env
-DATABASE_URL
-```
-
-Make sure:
-
-- PostgreSQL is running.
-- `tracelink_sprint` exists.
-- The username is correct.
-- The password is correct.
-- PostgreSQL is listening on port `5432`.
-
----
-
-## Worker shows Redis connection errors
-
-Errors such as:
-
-```text
-ETIMEDOUT
-ENOTFOUND
-ECONNRESET
-```
-
-may indicate that the worker temporarily cannot reach the remote Upstash Redis service.
-
-Check:
-
-- Internet connection
-- `REDIS_URL`
-- Upstash service availability
-
-Because Upstash is remote, the worker requires an internet connection.
-
----
-
-## Frontend cannot communicate with API
-
-Make sure the API is running:
-
-```bash
-node src/index.js
-```
-
-Then check:
-
-```text
-http://localhost:3000/health
-```
-
-The expected response is:
-
-```json
-{"status":"ok"}
-```
-
-The frontend currently expects the API at:
-
-```text
-http://localhost:3000
-```
-
----
-
-## Scan stays at PROCESSING
-
-Make sure the Worker Service is running:
-
-```bash
-node src/worker.js
-```
-
-The API only creates and queues scan tasks.
-
-The Worker Service performs the actual URL validation.
-
-Without the worker, queued URLs will not be processed.
-
----
-
-# Development Notes
-
-The current implementation is a prototype and does not represent the complete planned TraceLink platform.
-
-Current development priority:
-
-1. Core batch scanning and technical URL validation
-2. Scan results and dashboard
-3. Supporting functionality and remaining backlog items
-
-Features outside the current prototype scope may be implemented in later development iterations.
-
----
-
-# Security
-
-Do not commit any of the following to GitHub:
-
-- `.env`
-- PostgreSQL passwords
-- Upstash Redis credentials
-- API keys
-- Other private connection strings
-
-Only `.env.example` should be committed.
-
-If a secret is accidentally committed to GitHub, removing it from the latest commit is not sufficient. The credential should be considered compromised and rotated.
-
----
-
-# Quick Start Summary
-
-After cloning the repository:
-
-### Backend
-
-```bash
+cd C:\dev\TraceLink-Development
+git pull
 cd tracelink-api
 npm install
 npx prisma generate
-npx prisma db push
-node src/index.js
-```
-
-### Worker
-
-Open another terminal:
-
-```bash
-cd tracelink-api
-node src/worker.js
-```
-
-### Frontend
-
-Open another terminal:
-
-```bash
-cd tracelink-web
+npx prisma migrate deploy
+cd ..\tracelink-web
 npm install
-npm run dev
 ```
 
-Then open:
+Then restart the API, Worker and Web app. (If `npx prisma generate` fails with `EPERM`, stop the API and Worker first, because Windows locks the engine file while they run.)
 
-```text
-http://localhost:5173
+### Stopping
+
+Press `Ctrl+C` in each of the three terminals. To stop the Docker containers: `docker stop tracelink-postgres tracelink-redis`. Start them again with `docker start tracelink-postgres tracelink-redis`.
+
+### Wiping data (start from a clean slate)
+
+- **Database (all batches, URLs, scans):** from `tracelink-api`, run `npx prisma migrate reset` and answer `y`. This drops and recreates all tables.
+- **Queue (stuck or leftover jobs):** stop the Worker first, then clear Redis: `docker exec -it tracelink-redis redis-cli FLUSHDB` (Docker), or run `FLUSHDB` in the Upstash console's CLI tab.
+
+---
+
+## 12. macOS/Linux differences
+
+- Use a normal terminal. Create `.env` with `nano .env` instead of `notepad .env`.
+- Use `curl http://localhost:3000/health` to test the API (on Windows PowerShell use `curl.exe`, because `curl` is an alias for something else).
+- Install PostgreSQL and Redis with Homebrew (`brew install postgresql@16 redis`, then `brew services start postgresql@16 redis`) or use the Docker commands above unchanged.
+- Create the database with `createdb tracelink_sprint`. On many Mac/Linux setups the PostgreSQL user is your own username, with no password: `postgresql://YOUR_USERNAME@localhost:5432/tracelink_sprint?schema=public`.
+- Replace `C:\dev\...` paths with your own, and `cd ..\tracelink-web` with `cd ../tracelink-web`.
+
+---
+
+## 13. Troubleshooting
+
+| What you see | Cause | Fix |
+|--------------|-------|-----|
+| `getaddrinfo ENOTFOUND xxx.upstash.io` (repeated forever) | The Upstash database was archived or deleted, or the URL in `.env` is old | Restore or create a database in the Upstash console, copy the new `rediss://` TCP URL into `REDIS_URL`, restart the API and Worker. Or switch to Docker Redis (Section 5A). |
+| `connect ECONNREFUSED 127.0.0.1:6379` | Local Redis is not running | Start Docker Desktop, then `docker start tracelink-redis`. Confirm with `docker exec -it tracelink-redis redis-cli ping`. |
+| `Environment variable not found: DATABASE_URL` | `.env` is missing, in the wrong folder, or named `.env.txt` | It must be `tracelink-api\.env`. See Section 6. |
+| `P1000: Authentication failed` | Wrong PostgreSQL username or password in `DATABASE_URL` | Fix the credentials. Encode special characters in the password. |
+| `P1001: Can't reach database server at localhost:5432` | PostgreSQL is not running or uses another port | Start the PostgreSQL service (Windows *Services* app) or `docker start tracelink-postgres`. |
+| `P1003: Database ... does not exist` | You did not create `tracelink_sprint` | Create it (Section 4), or fix the name in `DATABASE_URL`. |
+| `P3005: The database schema is not empty` | The database already has tables from an older version of the prototype | Use a new empty database, or run `npx prisma migrate reset` (this deletes the data). |
+| `P2021: The table ... does not exist` (when uploading) | Migration was not applied | Run `npx prisma migrate deploy` in `tracelink-api`. |
+| `Need to install the following packages: prisma@8...` then `CLI.COMMAND_MOVED` | `npx prisma` was run outside `tracelink-api`, or before `npm install` | `cd tracelink-api`, run `npm install`, then check `npx prisma --version` shows 5.22.x. |
+| `npm error ENOENT ... package.json` | You are in the wrong folder (for example the repo root) | `cd tracelink-api` or `cd tracelink-web` first. |
+| `Cannot find module '../helpers/isPropertyKey'` (or any `MODULE_NOT_FOUND` inside `node_modules`) | Corrupted `node_modules`, often from OneDrive/antivirus | Delete `node_modules` (`rmdir /s /q node_modules`), run `npm install` again. Move the project out of OneDrive. |
+| `EPERM: operation not permitted, rename ... query_engine-windows.dll.node` during `prisma generate` | The API or Worker is still running and locking the file | Stop all Node processes, then run it again. |
+| `EADDRINUSE: address already in use :::3000` | Another API instance (or program) is already on port 3000 | Close the other terminal, or find it with `netstat -ano \| findstr :3000` and end that process. |
+| Scan starts but stays on **PROCESSING** forever | The Worker is not running, or it uses a different `REDIS_URL` | Start `npm run worker` and confirm it prints "Worker Service listening for jobs...". Both use the same `.env`. |
+| Web page says **Failed to fetch** | The API is not running, or the front end points to the wrong address | Start the API, open `http://localhost:3000/health`. Check `VITE_API_BASE_URL` if you set it. |
+| Vite error like "requires Node.js 20.19+ or 22.12+" | Node is too old | Install Node 22 LTS and reopen your terminal. |
+| Upload says "Unsupported file type" | The file is `.xls` or another format | Save it as `.xlsx` or `.csv`. |
+| Upload says "No URLs found" / "Could not read the uploaded file" | The first column is empty, or the file is corrupted | Put URLs in the first column. Re-save the file and try again. |
+| Many rows `TIMEOUT` / `NETWORK_ERROR` | Your internet is blocked or slow, or the target sites are down | Check your connection and try other URLs. Timeouts are 10 s per URL. |
+| API and Worker print a **huge wall of repeated errors** | One of the services (usually Redis) is unreachable and the Redis client keeps retrying | Fix Redis, then restart both processes. |
+
+If you are stuck, copy the **first** error in the terminal (not the repeated ones) along with the command you ran and which folder you were in.
+
+---
+
+## 14. Quick reference (cheat sheet)
+
+```bash
+# one-time setup
+git clone https://github.com/rectorehan-max/TraceLink-Development.git
+cd TraceLink-Development\tracelink-api
+npm install
+#   create .env with DATABASE_URL and REDIS_URL (Section 6)
+npx prisma generate
+npx prisma migrate deploy
+cd ..\tracelink-web
+npm install
+
+# every time (3 terminals)
+cd tracelink-api && node src/index.js      # Terminal 1: API on :3000
+cd tracelink-api && npm run worker         # Terminal 2: Worker
+cd tracelink-web && npm run dev            # Terminal 3: Web on :5173
 ```
-
-TraceLink should now be ready for prototype testing.
