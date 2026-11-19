@@ -9,7 +9,7 @@ datasource db {
 
 // ---------------------------------------------------------------------------
 // Core pipeline tables from the TraceLink ERD (INT primary keys).
-// Not yet modelled: WORKSPACE, WORKSPACE_MEMBER, AI_EVALUATION,
+// Not yet modelled: WORKSPACE, WORKSPACE_MEMBER,
 // CACHE_RECORD, MANUAL_REVIEW, REVIEW_ASSIGNMENT, SUPPORT_TICKET.
 // Add each one together with the feature that uses it.
 // ---------------------------------------------------------------------------
@@ -165,6 +165,60 @@ model PageAnalysis {
 
   scanResult ScanResult @relation(fields: [scanResultId], references: [id], onDelete: Cascade)
 
+  aiEvaluation AiEvaluation?
+
   @@map("page_analysis")
 }
 // <---- Page Analysis Model END ---->
+
+// <---- AI Evaluation Model START ---->
+// Author: Amiel Chavez
+// Created date: 20261119
+enum AiEvaluationStatus {
+  COMPLETED
+  FAILED
+}
+
+enum AiRelevance {
+  RELEVANT
+  PARTIAL
+  IRRELEVANT
+}
+
+enum AiContentQuality {
+  GOOD
+  FAIR
+  POOR
+}
+
+enum AiKeywordAlignment {
+  ALIGNED
+  PARTIAL
+  NOT_ALIGNED
+}
+
+enum AiSpamSignals {
+  PRESENT
+  ABSENT
+}
+
+model AiEvaluation {
+  id               Int                 @id @default(autoincrement()) @map("ai_evaluation_id")
+  pageAnalysisId   Int                 @unique @map("page_analysis_id")
+  targetKeyword    String              @map("target_keyword")
+  evaluationStatus AiEvaluationStatus  @map("evaluation_status")
+  provider         String
+  model            String
+  relevance        AiRelevance?
+  quality          AiContentQuality?
+  keywordAlignment AiKeywordAlignment? @map("keyword_alignment")
+  spamSignals      AiSpamSignals?      @map("spam_signals")
+  explanation      String?
+  recommendation   String?
+  createdAt        DateTime            @default(now()) @map("created_at")
+
+  pageAnalysis PageAnalysis @relation(fields: [pageAnalysisId], references: [id], onDelete: Cascade)
+
+  @@map("ai_evaluation")
+}
+// <---- AI Evaluation Model END ---->
