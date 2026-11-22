@@ -158,6 +158,7 @@ model ScanResult {
   responseTimeMs  Int?      @map("response_time_ms")
   contentType     String?   @map("content_type") @db.VarChar(120)
   checkedAt       DateTime? @map("checked_at")
+  cacheHit        Boolean   @default(false) @map("cache_hit")
 
   job ScanJob @relation(fields: [scanJobId], references: [id], onDelete: Cascade)
   url Url     @relation(fields: [urlId], references: [id], onDelete: Cascade)
@@ -169,6 +170,7 @@ model ScanResult {
 
   @@index([scanJobId])
   @@index([urlId])
+  @@index([urlId, checkedAt])
   @@map("scan_result")
 }
 
