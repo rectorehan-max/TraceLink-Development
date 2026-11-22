@@ -3,6 +3,7 @@ const { Worker } = require("bullmq");
 const IORedis = require("ioredis");
 const prisma = require("./lib/prisma");
 const { analyzeHtml } = require("./lib/analyzePage");
+const { evaluateEligiblePage } = require("./lib/evaluatePage");
 
 const connection = new IORedis(process.env.REDIS_URL, {
   maxRetriesPerRequest: null,
@@ -167,7 +168,7 @@ async function maybeCompleteJob(jobId) {
 const worker = new Worker(
   "url-scan",
   async (job) => {
-    const { jobId, urlId, url } = job.data;
+    const { jobId, urlId, url, targetKeyword } = job.data;
     console.log(`Checking: ${url}`);
 
     const result = await checkUrl(url);
@@ -182,6 +183,11 @@ const worker = new Worker(
         pageAnalysis = { create: { analysisStatus: "FAILED" } };
       }
     }
+
+    // <---- AI Evaluation Persistence START ---->
+    const evaluation = await evaluateEligiblePage(pageAnalysis?.create, targetKeyword);
+    if (evaluation) pageAnalysis.create.aiEvaluation = { create: evaluation };
+    // <---- AI Evaluation Persistence END ---->
 
     await prisma.scanResult.create({
       data: {

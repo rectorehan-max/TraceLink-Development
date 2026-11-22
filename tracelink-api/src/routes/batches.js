@@ -32,6 +32,13 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
   }
   // <---- Workspace Upload Scope END ---->
 
+  const inputKeyword = req.body?.targetKeyword;
+  if (inputKeyword !== undefined &&
+      (typeof inputKeyword !== "string" || inputKeyword.trim().length > 250 || inputKeyword.includes("\0"))) {
+    return res.status(400).json({ error: "Target keyword must be text up to 250 characters" });
+  }
+  const targetKeyword = inputKeyword?.trim() || null;
+
   let parsed;
   try {
     parsed = await parseUrlFile(req.file);
@@ -96,6 +103,7 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
         data: {
           uploadedByUserId: userId,
           workspaceId,
+          targetKeyword,
           batchName: req.file.originalname.replace(/\.[^.]+$/, "").slice(0, 150),
           sourceFilename: req.file.originalname.slice(0, 255),
           sourceFileType: parsed.fileType,
@@ -148,6 +156,7 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
   return res.status(201).json({
     batchId: batch.id,
     workspaceId: batch.workspaceId,
+    targetKeyword: batch.targetKeyword,
     fileName: batch.sourceFilename,
     fileType: batch.sourceFileType,
     totalUrls: batch.totalRows,

@@ -83,7 +83,7 @@ router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
   await scanQueue.addBulk(
     batch.urls.map((url) => ({
       name: "validate-url",
-      data: { jobId: job.id, urlId: url.id, url: url.normalizedUrl },
+      data: { jobId: job.id, urlId: url.id, url: url.normalizedUrl, targetKeyword: batch.targetKeyword },
     }))
   );
 
