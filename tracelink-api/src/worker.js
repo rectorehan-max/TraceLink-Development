@@ -1,7 +1,7 @@
 require("dotenv").config();
 const { Worker } = require("bullmq");
 const IORedis = require("ioredis");
-const prisma = require("./lib/prisma");
+const { recordScanOutcome, recordTerminalTaskFailure } = require("./lib/scanOutcomes");
 const { analyzeHtml } = require("./lib/analyzePage");
 const { evaluateEligiblePage } = require("./lib/evaluatePage");
 
@@ -133,38 +133,6 @@ async function checkUrl(url) {
   }
 }
 
-// Checks whether every URL in a job now has a result, and if so,
-// marks the job COMPLETED. This is what flips the status your
-// dashboard will show.
-async function maybeCompleteJob(jobId) {
-  const job = await prisma.scanJob.findUnique({ where: { id: jobId } });
-  const completedCount = await prisma.scanResult.count({
-    where: { scanJobId: jobId, checkedAt: { not: null } },
-  });
-
-  if (completedCount >= job.totalUrls && job.scanStatus !== "COMPLETED") {
-    // Fill in the summary counts once, at completion, instead of
-    // incrementing them per URL (avoids write contention between workers).
-    const successCount = await prisma.scanResult.count({
-      where: { scanJobId: jobId, technicalStatus: "OPERATIONAL" },
-    });
-    await prisma.scanJob.update({
-      where: { id: jobId },
-      data: {
-        scanStatus: "COMPLETED",
-        completedAt: new Date(),
-        processedCount: completedCount,
-        successCount,
-        failedCount: completedCount - successCount,
-      },
-    });
-    await prisma.urlBatch.update({
-      where: { id: job.urlBatchId },
-      data: { batchStatus: "COMPLETED" },
-    });
-  }
-}
-
 const worker = new Worker(
   "url-scan",
   async (job) => {
@@ -189,29 +157,31 @@ const worker = new Worker(
     if (evaluation) pageAnalysis.create.aiEvaluation = { create: evaluation };
     // <---- AI Evaluation Persistence END ---->
 
-    await prisma.scanResult.create({
-      data: {
-        scanJobId: jobId,
-        urlId,
-        technicalStatus: result.statusLabel,
-        httpStatusCode: result.httpStatus,
-        finalUrl: result.finalUrl,
-        redirectCount: result.redirectCount,
-        failureType: result.errorType,
-        failureDetail: result.errorDetail,
-        responseTimeMs: result.responseTimeMs,
-        contentType: result.contentType,
-        checkedAt: new Date(),
-        ...(pageAnalysis ? { pageAnalysis } : {}),
-      },
+    // <---- Persist Worker Outcome START ---->
+    // Modified by: Amiel Chavez
+    // Modified date: 20261122
+    await recordScanOutcome(jobId, urlId, {
+      technicalStatus: result.statusLabel,
+      httpStatusCode: result.httpStatus,
+      finalUrl: result.finalUrl,
+      redirectCount: result.redirectCount,
+      failureType: result.errorType,
+      failureDetail: result.errorDetail,
+      responseTimeMs: result.responseTimeMs,
+      contentType: result.contentType,
+      ...(pageAnalysis ? { pageAnalysis } : {}),
     });
-
-    await maybeCompleteJob(jobId);
+    // <---- Persist Worker Outcome END ---->
   },
   { connection, concurrency: 5 }
 );
 
 worker.on("completed", (job) => console.log(`✅ Job ${job.id} done`));
-worker.on("failed", (job, err) => console.error(`❌ Job ${job.id} failed:`, err.message));
+worker.on("failed", (job, err) => {
+  console.error(`Worker task ${job?.id ?? "unknown"} failed:`, err.message);
+  recordTerminalTaskFailure(job).catch(() => {
+    console.error(`Could not record failure for worker task ${job?.id ?? "unknown"}`);
+  });
+});
 
 console.log("Worker Service listening for jobs...");

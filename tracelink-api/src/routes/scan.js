@@ -1,6 +1,7 @@
 const express = require("express");
 const prisma = require("../lib/prisma");
 const { scanQueue } = require("../queue/queue");
+const { failQueueSubmission } = require("../lib/scanOutcomes");
 const { requireAccount } = require("../lib/accountSession");
 const { getJobRows, parseFilters } = require("../lib/jobRows");
 const { buildCsv, buildXlsx } = require("../lib/buildExport");
@@ -69,28 +70,37 @@ router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
 
   const userId = res.locals.account.id;
 
-  const job = await prisma.scanJob.create({
-    data: {
-      urlBatchId: batch.id,
-      initiatedByUserId: userId,
-      totalUrls: batch.urls.length,
-      scanStatus: "PROCESSING",
-      startedAt: new Date(),
-    },
+  // <---- Scan Submission Tracking START ---->
+  // Modified by: Amiel Chavez
+  // Modified date: 20261122
+  const job = await prisma.$transaction(async (tx) => {
+    await tx.urlBatch.update({
+      where: { id: batch.id },
+      data: { batchStatus: "PROCESSING" },
+    });
+    return tx.scanJob.create({
+      data: {
+        urlBatchId: batch.id,
+        initiatedByUserId: userId,
+        totalUrls: batch.urls.length,
+        scanStatus: "PROCESSING",
+        startedAt: new Date(),
+      },
+    });
   });
 
-  // One task per eligible URL. addBulk keeps this fast for large batches.
-  await scanQueue.addBulk(
-    batch.urls.map((url) => ({
-      name: "validate-url",
-      data: { jobId: job.id, urlId: url.id, url: url.normalizedUrl, targetKeyword: batch.targetKeyword },
-    }))
-  );
-
-  await prisma.urlBatch.update({
-    where: { id: batch.id },
-    data: { batchStatus: "PROCESSING" },
-  });
+  try {
+    await scanQueue.addBulk(
+      batch.urls.map((url) => ({
+        name: "validate-url",
+        data: { jobId: job.id, urlId: url.id, url: url.normalizedUrl, targetKeyword: batch.targetKeyword },
+      }))
+    );
+  } catch {
+    await failQueueSubmission(job.id);
+    return res.status(503).json({ error: "Could not submit the scan to the queue", jobId: job.id });
+  }
+  // <---- Scan Submission Tracking END ---->
 
   // Respond immediately: the whole point of the queue.
   return res.status(202).json({
