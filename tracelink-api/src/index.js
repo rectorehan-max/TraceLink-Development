@@ -5,6 +5,7 @@ const batchRoutes = require("./routes/batches");
 const scanRoutes = require("./routes/scan");
 const authRoutes = require("./routes/auth");
 const workspaceRoutes = require("./routes/workspaces");
+const supportRoutes = require("./routes/support");
 
 const app = express();
 app.use(cors());
@@ -13,6 +14,7 @@ app.use("/api", batchRoutes)
 app.use("/api", scanRoutes);
 app.use("/api", authRoutes);
 app.use("/api", workspaceRoutes);
+app.use("/api", supportRoutes);
 
 app.get("/health", (req, res) => res.json({ status: "ok"}));
 
