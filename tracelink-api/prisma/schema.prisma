@@ -79,6 +79,10 @@ model UrlBatch {
   urls       Url[]
   scanJobs   ScanJob[]
 
+  workspaceId Int?       @map("workspace_id")
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId])
   @@index([uploadedByUserId])
   @@map("url_batch")
 }
@@ -184,6 +188,7 @@ model Workspace {
 
   createdBy User              @relation(fields: [createdById], references: [id], onDelete: Restrict)
   members   WorkspaceMember[]
+  batches   UrlBatch[]
 
   @@index([createdById])
   @@map("workspace")

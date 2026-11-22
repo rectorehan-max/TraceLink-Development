@@ -7,10 +7,14 @@ const { buildCsv, buildXlsx } = require("../lib/buildExport");
 
 const router = express.Router();
 
-// <---- Personal Scan Access START ---->
+// <---- Personal and Workspace Scan Access START ---->
 // Modified by: Amiel Chavez
 // Modified date: 20261122
-async function requireOwnedJob(req, res, next) {
+function workspaceBatchAccess(userId) {
+  return { workspace: { members: { some: { userId } } } };
+}
+
+async function requireAccessibleJob(req, res, next) {
   const jobId = Number(req.params.jobId);
   if (!Number.isInteger(jobId) || jobId < 1 || jobId > 2147483647) {
     return res.status(400).json({ error: "Invalid job ID" });
@@ -18,13 +22,19 @@ async function requireOwnedJob(req, res, next) {
 
   const userId = res.locals.account.id;
   const job = await prisma.scanJob.findFirst({
-    where: { id: jobId, initiatedByUserId: userId, batch: { uploadedByUserId: userId } },
+    where: {
+      id: jobId,
+      OR: [
+        { initiatedByUserId: userId, batch: { workspaceId: null, uploadedByUserId: userId } },
+        { batch: workspaceBatchAccess(userId) },
+      ],
+    },
   });
   if (!job) return res.status(404).json({ error: "Job not found" });
   res.locals.scanJob = job;
   return next();
 }
-// <---- Personal Scan Access END ---->
+// <---- Personal and Workspace Scan Access END ---->
 
 // POST /api/batches/:batchId/scan
 router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
@@ -34,7 +44,13 @@ router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
   }
 
   const batch = await prisma.urlBatch.findFirst({
-    where: { id: batchId, uploadedByUserId: res.locals.account.id },
+    where: {
+      id: batchId,
+      OR: [
+        { workspaceId: null, uploadedByUserId: res.locals.account.id },
+        workspaceBatchAccess(res.locals.account.id),
+      ],
+    },
     include: { urls: { where: { isProcessable: true } } },
   });
 
@@ -83,7 +99,7 @@ router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
 // Progress is computed by counting finished SCAN_RESULT rows rather than
 // incrementing a shared counter, which avoids write contention between
 // concurrent workers. The job's count columns are filled in once at completion.
-router.get("/jobs/:jobId", requireAccount, requireOwnedJob, async (_req, res) => {
+router.get("/jobs/:jobId", requireAccount, requireAccessibleJob, async (_req, res) => {
   const job = res.locals.scanJob;
   const jobId = job.id;
 
@@ -103,7 +119,7 @@ router.get("/jobs/:jobId", requireAccount, requireOwnedJob, async (_req, res) =>
 // Returns every row of the uploaded file (valid, invalid and duplicate) with
 // this job's scan result attached where one exists. Optional filters narrow
 // `results`; `summary` always describes the whole job.
-router.get("/jobs/:jobId/results", requireAccount, requireOwnedJob, async (req, res) => {
+router.get("/jobs/:jobId/results", requireAccount, requireAccessibleJob, async (req, res) => {
   const jobId = res.locals.scanJob.id;
 
   const data = await getJobRows(jobId, parseFilters(req.query));
@@ -127,7 +143,7 @@ router.get("/jobs/:jobId/results", requireAccount, requireOwnedJob, async (req, 
 
 // GET /api/jobs/:jobId/export?format=csv|xlsx&status=A,B&q=text
 // Downloads the rows that match the filters (all rows when none are given).
-router.get("/jobs/:jobId/export", requireAccount, requireOwnedJob, async (req, res) => {
+router.get("/jobs/:jobId/export", requireAccount, requireAccessibleJob, async (req, res) => {
   const jobId = res.locals.scanJob.id;
   const format = String(req.query.format || "csv").toLowerCase();
   if (format !== "csv" && format !== "xlsx") {

@@ -20,6 +20,18 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
     return res.status(400).json({ error: "A CSV or XLSX file is required (field name: file)" });
   }
 
+  // <---- Workspace Upload Scope START ---->
+  // Modified by: Amiel Chavez
+  // Modified date: 20261122
+  const userId = res.locals.account.id;
+  const requestedWorkspace = req.body?.workspaceId;
+  const workspaceId = requestedWorkspace === undefined ? null : Number(requestedWorkspace);
+  if (requestedWorkspace !== undefined &&
+      (typeof requestedWorkspace !== "string" || !/^[1-9][0-9]*$/.test(requestedWorkspace) || workspaceId > 2147483647)) {
+    return res.status(400).json({ error: "Invalid workspace ID" });
+  }
+  // <---- Workspace Upload Scope END ---->
+
   let parsed;
   try {
     parsed = await parseUrlFile(req.file);
@@ -70,13 +82,20 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
   const invalidCount = rows.filter((r) => r.inputStatus === "INVALID").length;
   const duplicateCount = rows.filter((r) => r.inputStatus === "DUPLICATE").length;
 
-  const userId = res.locals.account.id;
-
   const batch = await prisma.$transaction(
     async (tx) => {
+      if (workspaceId !== null) {
+        const member = await tx.workspaceMember.findUnique({
+          where: { workspaceId_userId: { workspaceId, userId } },
+          select: { userId: true },
+        });
+        if (!member) return null;
+      }
+
       const created = await tx.urlBatch.create({
         data: {
           uploadedByUserId: userId,
+          workspaceId,
           batchName: req.file.originalname.replace(/\.[^.]+$/, "").slice(0, 150),
           sourceFilename: req.file.originalname.slice(0, 255),
           sourceFileType: parsed.fileType,
@@ -124,8 +143,11 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
     { timeout: 30000 }
   );
 
+  if (!batch) return res.status(404).json({ error: "Workspace not found" });
+
   return res.status(201).json({
     batchId: batch.id,
+    workspaceId: batch.workspaceId,
     fileName: batch.sourceFilename,
     fileType: batch.sourceFileType,
     totalUrls: batch.totalRows,
