@@ -1,21 +1,40 @@
 const express = require("express");
 const prisma = require("../lib/prisma");
 const { scanQueue } = require("../queue/queue");
-const { getCurrentUserId } = require("../lib/currentUser");
+const { requireAccount } = require("../lib/accountSession");
 const { getJobRows, parseFilters } = require("../lib/jobRows");
 const { buildCsv, buildXlsx } = require("../lib/buildExport");
 
 const router = express.Router();
 
+// <---- Personal Scan Access START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+async function requireOwnedJob(req, res, next) {
+  const jobId = Number(req.params.jobId);
+  if (!Number.isInteger(jobId) || jobId < 1 || jobId > 2147483647) {
+    return res.status(400).json({ error: "Invalid job ID" });
+  }
+
+  const userId = res.locals.account.id;
+  const job = await prisma.scanJob.findFirst({
+    where: { id: jobId, initiatedByUserId: userId, batch: { uploadedByUserId: userId } },
+  });
+  if (!job) return res.status(404).json({ error: "Job not found" });
+  res.locals.scanJob = job;
+  return next();
+}
+// <---- Personal Scan Access END ---->
+
 // POST /api/batches/:batchId/scan
-router.post("/batches/:batchId/scan", async (req, res) => {
+router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
   const batchId = Number(req.params.batchId);
-  if (!Number.isInteger(batchId)) {
+  if (!Number.isInteger(batchId) || batchId < 1 || batchId > 2147483647) {
     return res.status(400).json({ error: "Invalid batch ID" });
   }
 
-  const batch = await prisma.urlBatch.findUnique({
-    where: { id: batchId },
+  const batch = await prisma.urlBatch.findFirst({
+    where: { id: batchId, uploadedByUserId: res.locals.account.id },
     include: { urls: { where: { isProcessable: true } } },
   });
 
@@ -26,7 +45,7 @@ router.post("/batches/:batchId/scan", async (req, res) => {
     return res.status(400).json({ error: "No eligible URLs to scan in this batch" });
   }
 
-  const userId = await getCurrentUserId();
+  const userId = res.locals.account.id;
 
   const job = await prisma.scanJob.create({
     data: {
@@ -64,16 +83,9 @@ router.post("/batches/:batchId/scan", async (req, res) => {
 // Progress is computed by counting finished SCAN_RESULT rows rather than
 // incrementing a shared counter, which avoids write contention between
 // concurrent workers. The job's count columns are filled in once at completion.
-router.get("/jobs/:jobId", async (req, res) => {
-  const jobId = Number(req.params.jobId);
-  if (!Number.isInteger(jobId)) {
-    return res.status(400).json({ error: "Invalid job ID" });
-  }
-
-  const job = await prisma.scanJob.findUnique({ where: { id: jobId } });
-  if (!job) {
-    return res.status(404).json({ error: "Job not found" });
-  }
+router.get("/jobs/:jobId", requireAccount, requireOwnedJob, async (_req, res) => {
+  const job = res.locals.scanJob;
+  const jobId = job.id;
 
   const completedCount = await prisma.scanResult.count({
     where: { scanJobId: jobId, checkedAt: { not: null } },
@@ -91,11 +103,8 @@ router.get("/jobs/:jobId", async (req, res) => {
 // Returns every row of the uploaded file (valid, invalid and duplicate) with
 // this job's scan result attached where one exists. Optional filters narrow
 // `results`; `summary` always describes the whole job.
-router.get("/jobs/:jobId/results", async (req, res) => {
-  const jobId = Number(req.params.jobId);
-  if (!Number.isInteger(jobId)) {
-    return res.status(400).json({ error: "Invalid job ID" });
-  }
+router.get("/jobs/:jobId/results", requireAccount, requireOwnedJob, async (req, res) => {
+  const jobId = res.locals.scanJob.id;
 
   const data = await getJobRows(jobId, parseFilters(req.query));
   if (!data) {
@@ -118,11 +127,8 @@ router.get("/jobs/:jobId/results", async (req, res) => {
 
 // GET /api/jobs/:jobId/export?format=csv|xlsx&status=A,B&q=text
 // Downloads the rows that match the filters (all rows when none are given).
-router.get("/jobs/:jobId/export", async (req, res) => {
-  const jobId = Number(req.params.jobId);
-  if (!Number.isInteger(jobId)) {
-    return res.status(400).json({ error: "Invalid job ID" });
-  }
+router.get("/jobs/:jobId/export", requireAccount, requireOwnedJob, async (req, res) => {
+  const jobId = res.locals.scanJob.id;
   const format = String(req.query.format || "csv").toLowerCase();
   if (format !== "csv" && format !== "xlsx") {
     return res.status(400).json({ error: "format must be csv or xlsx" });

@@ -1,9 +1,10 @@
 // Author: Amiel Chavez
 // Created date: 20261122
-const { createHash, randomBytes, scrypt, timingSafeEqual } = require("node:crypto");
+const { randomBytes, scrypt, timingSafeEqual } = require("node:crypto");
 const { promisify } = require("node:util");
 const express = require("express");
 const prisma = require("../lib/prisma");
+const { hashToken, readToken, requireAccount } = require("../lib/accountSession");
 
 const router = express.Router();
 const deriveKey = promisify(scrypt);
@@ -57,12 +58,6 @@ router.post("/auth/register", async (req, res) => {
 // <---- Account Credentials END ---->
 
 // <---- Account Sessions START ---->
-const hashToken = (token) => createHash("sha256").update(token).digest("hex");
-
-function readToken(req) {
-  return /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization") ?? "")?.[1];
-}
-
 router.post("/auth/login", async (req, res) => {
   const credentials = parseCredentials(req.body);
   if (!credentials) return res.status(401).json({ error: "Invalid email or password" });
@@ -85,18 +80,8 @@ router.post("/auth/login", async (req, res) => {
   return res.json({ token, expiresAt });
 });
 
-router.get("/auth/me", async (req, res) => {
-  const token = readToken(req);
-  if (!token) return res.status(401).json({ error: "Sign-in required" });
-
-  const session = await prisma.accountSession.findFirst({
-    where: { tokenHash: hashToken(token), expiresAt: { gt: new Date() }, user: { accountStatus: "ACTIVE" } },
-    select: { user: { select: accountFields } },
-  });
-  if (!session) return res.status(401).json({ error: "Sign-in required" });
-
-  res.set("Cache-Control", "no-store");
-  return res.json({ account: session.user });
+router.get("/auth/me", requireAccount, (_req, res) => {
+  return res.json({ account: res.locals.account });
 });
 
 router.post("/auth/logout", async (req, res) => {

@@ -4,7 +4,7 @@ const multer = require("multer");
 const prisma = require("../lib/prisma");
 const { parseUrlFile } = require("../lib/parseUrlFile");
 const { normalizeUrl } = require("../lib/normalizeUrl");
-const { getCurrentUserId } = require("../lib/currentUser");
+const { requireAccount } = require("../lib/accountSession");
 
 const router = express.Router();
 const upload = multer({
@@ -15,7 +15,7 @@ const upload = multer({
 // POST /api/batches
 // Accepts a CSV or XLSX upload (URLs only), normalizes every row, flags
 // invalid and duplicate rows, and stores a URL_BATCH. Does NOT start scanning.
-router.post("/batches", upload.single("file"), async (req, res) => {
+router.post("/batches", requireAccount, upload.single("file"), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: "A CSV or XLSX file is required (field name: file)" });
   }
@@ -70,7 +70,7 @@ router.post("/batches", upload.single("file"), async (req, res) => {
   const invalidCount = rows.filter((r) => r.inputStatus === "INVALID").length;
   const duplicateCount = rows.filter((r) => r.inputStatus === "DUPLICATE").length;
 
-  const userId = await getCurrentUserId();
+  const userId = res.locals.account.id;
 
   const batch = await prisma.$transaction(
     async (tx) => {
