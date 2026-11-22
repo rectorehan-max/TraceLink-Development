@@ -10,7 +10,7 @@ datasource db {
 // ---------------------------------------------------------------------------
 // Core pipeline tables from the TraceLink ERD (INT primary keys).
 // Not yet modelled: PAGE_ANALYSIS, AI_EVALUATION,
-// CACHE_RECORD, REVIEW_ASSIGNMENT, SUPPORT_TICKET.
+// CACHE_RECORD, SUPPORT_TICKET.
 // Add each one together with the feature that uses it.
 // ---------------------------------------------------------------------------
 
@@ -59,6 +59,9 @@ model User {
   workspaceMemberships WorkspaceMember[]
 
   manualReviews ManualReview[]
+
+  reviewAssignments ReviewAssignment[] @relation("ReviewAssignee")
+  assignedReviews ReviewAssignment[] @relation("ReviewAssigner")
 
   @@map("user")
 }
@@ -153,6 +156,8 @@ model ScanResult {
 
   manualReviews ManualReview[]
 
+  reviewAssignment ReviewAssignment?
+
   @@index([scanJobId])
   @@index([urlId])
   @@map("scan_result")
@@ -238,3 +243,22 @@ model ManualReview {
   @@map("manual_review")
 }
 // <---- Manual Review Model END ---->
+
+// <---- Review Assignment Model START ---->
+// Author: Amiel Chavez
+// Created date: 20261122
+model ReviewAssignment {
+  id           Int      @id @default(autoincrement()) @map("review_assignment_id")
+  scanResultId Int      @unique @map("scan_result_id")
+  assigneeId   Int      @map("assignee_user_id")
+  assignedById Int      @map("assigned_by_user_id")
+  assignedAt   DateTime @default(now()) @map("assigned_at")
+
+  scanResult ScanResult @relation(fields: [scanResultId], references: [id], onDelete: Cascade)
+  assignee   User       @relation("ReviewAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
+  assignedBy User       @relation("ReviewAssigner", fields: [assignedById], references: [id], onDelete: Restrict)
+
+  @@index([assigneeId])
+  @@map("review_assignment")
+}
+// <---- Review Assignment Model END ---->

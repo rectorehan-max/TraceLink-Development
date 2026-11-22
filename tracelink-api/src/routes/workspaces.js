@@ -114,4 +114,86 @@ router.delete("/workspaces/:workspaceId/members/:userId", requireAccount, requir
 // <---- Workspace Membership Management END ---->
 
 
+// <---- Workspace Review Assignments START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+async function requireAssignableResult(req, res, next) {
+  const workspaceId = parseUserOrWorkspaceId(req.params.workspaceId);
+  const resultId = parseUserOrWorkspaceId(req.params.resultId);
+  if (!workspaceId || !resultId) return res.status(400).json({ error: "Invalid workspace or result ID" });
+
+  const member = await prisma.workspaceMember.findUnique({
+    where: { workspaceId_userId: { workspaceId, userId: res.locals.account.id } },
+    select: { role: true },
+  });
+  if (!member) return res.status(404).json({ error: "Workspace not found" });
+  if (!["OWNER", "ADMIN"].includes(member.role)) {
+    return res.status(403).json({ error: "Only workspace owners and admins can manage review assignments" });
+  }
+
+  const result = await prisma.scanResult.findFirst({
+    where: { id: resultId, job: { batch: { workspaceId } } },
+    select: { checkedAt: true },
+  });
+  if (!result) return res.status(404).json({ error: "Scan result not found" });
+  if (!result.checkedAt) return res.status(409).json({ error: "Scan result is still processing" });
+  res.locals.assignmentTarget = { workspaceId, scanResultId: resultId };
+  return next();
+}
+
+const assignmentPath = "/workspaces/:workspaceId/results/:resultId/assignment";
+
+router.put(assignmentPath, requireAccount, requireAssignableResult, async (req, res) => {
+  const { assigneeId } = req.body ?? {};
+  if (!Number.isInteger(assigneeId) || assigneeId < 1 || assigneeId > 2147483647) {
+    return res.status(400).json({ error: "Provide a valid assignee account ID" });
+  }
+
+  const { workspaceId, scanResultId } = res.locals.assignmentTarget;
+  const assignee = await prisma.workspaceMember.findFirst({
+    where: { workspaceId, userId: assigneeId, user: { accountStatus: "ACTIVE" } },
+    select: { userId: true },
+  });
+  if (!assignee) return res.status(404).json({ error: "Active workspace member not found" });
+
+  const details = { assigneeId, assignedById: res.locals.account.id, assignedAt: new Date() };
+  const assignment = await prisma.reviewAssignment.upsert({
+    where: { scanResultId },
+    create: { scanResultId, ...details },
+    update: details,
+  });
+  return res.json({ assignment });
+});
+
+router.delete(assignmentPath, requireAccount, requireAssignableResult, async (_req, res) => {
+  const { count } = await prisma.reviewAssignment.deleteMany({
+    where: { scanResultId: res.locals.assignmentTarget.scanResultId },
+  });
+  if (!count) return res.status(404).json({ error: "Review assignment not found" });
+  return res.sendStatus(204);
+});
+
+router.get("/review-assignments", requireAccount, async (_req, res) => {
+  const assigneeId = res.locals.account.id;
+  const assignments = await prisma.reviewAssignment.findMany({
+    where: {
+      assigneeId,
+      scanResult: { job: { batch: { workspace: { members: { some: { userId: assigneeId } } } } } },
+    },
+    orderBy: [{ assignedAt: "desc" }, { id: "desc" }],
+    include: {
+      scanResult: { select: { scanJobId: true, job: { select: { batch: { select: { workspaceId: true } } } } } },
+    },
+  });
+  return res.json({
+    assignments: assignments.map(({ scanResult, ...assignment }) => ({
+      ...assignment,
+      scanJobId: scanResult.scanJobId,
+      workspaceId: scanResult.job.batch.workspaceId,
+    })),
+  });
+});
+// <---- Workspace Review Assignments END ---->
+
+
 module.exports = router;
