@@ -78,6 +78,7 @@ async function submitScan(job, batch, res) {
     await scanQueue.addBulk(
       batch.urls.map((url) => ({
         name: "validate-url",
+        opts: { attempts: 3, backoff: { type: "transient-url" } },
         data: { jobId: job.id, urlId: url.id, url: url.normalizedUrl, targetKeyword: batch.targetKeyword },
       }))
     );

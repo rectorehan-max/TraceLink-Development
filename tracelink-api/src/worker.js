@@ -160,11 +160,28 @@ async function fetchScanOutcome(url) {
 }
 // <---- Fresh Scan Outcome END ---->
 
+// <---- Transient URL Retry Policy START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+const retryableHttpStatuses = new Set([429, 502, 503, 504]);
+const retryableFailures = new Set(["TIMEOUT", "NETWORK_ERROR"]);
+class TransientUrlError extends Error {}
+
+function isRetryableOutcome(outcome) {
+  return retryableHttpStatuses.has(outcome.httpStatusCode) || retryableFailures.has(outcome.failureType);
+}
+// <---- Transient URL Retry Policy END ---->
+
+
 const worker = new Worker(
   "url-scan",
   async (job) => {
     const { jobId, urlId, url, targetKeyword } = job.data;
     const outcome = (await findCachedOutcome(jobId, url)) ?? (await fetchScanOutcome(url));
+    // Let BullMQ delay intermediate attempts. Persist the final HTTP or network outcome.
+    if (isRetryableOutcome(outcome) && job.attemptsMade + 1 < (job.opts.attempts || 1)) {
+      throw new TransientUrlError("Temporary URL check failure");
+    }
 
     // <---- AI Evaluation Persistence START ---->
     const evaluation = await evaluateEligiblePage(outcome.pageAnalysis?.create, targetKeyword);
@@ -173,11 +190,19 @@ const worker = new Worker(
 
     await recordScanOutcome(jobId, urlId, outcome);
   },
-  { connection, concurrency: 5 }
+  {
+    connection,
+    concurrency: 5,
+    settings: {
+      backoffStrategy: (attemptsMade, type, error) =>
+        type === "transient-url" && error instanceof TransientUrlError ? 500 * 2 ** (attemptsMade - 1) : -1,
+    },
+  }
 );
 
 worker.on("completed", (job) => console.log(`✅ Job ${job.id} done`));
 worker.on("failed", (job, err) => {
+  if (err instanceof TransientUrlError) return;
   console.error(`Worker task ${job?.id ?? "unknown"} failed:`, err.message);
   recordTerminalTaskFailure(job).catch(() => {
     console.error(`Could not record failure for worker task ${job?.id ?? "unknown"}`);

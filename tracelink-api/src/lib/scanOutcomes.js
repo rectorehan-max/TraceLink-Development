@@ -59,7 +59,7 @@ async function recordScanOutcome(jobId, urlId, data) {
 }
 
 async function recordTerminalTaskFailure(job) {
-  if (!job || job.attemptsMade < (job.opts.attempts || 1)) return;
+  if (!job) return;
   const { jobId, urlId } = job.data;
   await recordScanOutcome(jobId, urlId, {
     technicalStatus: workerFailure,
