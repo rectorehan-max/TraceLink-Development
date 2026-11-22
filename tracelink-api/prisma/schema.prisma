@@ -9,7 +9,7 @@ datasource db {
 
 // ---------------------------------------------------------------------------
 // Core pipeline tables from the TraceLink ERD (INT primary keys).
-// Not yet modelled: WORKSPACE, WORKSPACE_MEMBER, PAGE_ANALYSIS, AI_EVALUATION,
+// Not yet modelled: PAGE_ANALYSIS, AI_EVALUATION,
 // CACHE_RECORD, MANUAL_REVIEW, REVIEW_ASSIGNMENT, SUPPORT_TICKET.
 // Add each one together with the feature that uses it.
 // ---------------------------------------------------------------------------
@@ -54,6 +54,9 @@ model User {
   scanJobs ScanJob[]
 
   sessions AccountSession[]
+
+  createdWorkspaces Workspace[]
+  workspaceMemberships WorkspaceMember[]
 
   @@map("user")
 }
@@ -163,3 +166,40 @@ model AccountSession {
   @@map("account_session")
 }
 // <---- Account Session Model END ---->
+
+// <---- Workspace Models START ---->
+// Author: Amiel Chavez
+// Created date: 20261122
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+model Workspace {
+  id          Int      @id @default(autoincrement()) @map("workspace_id")
+  name        String   @db.VarChar(150)
+  createdById Int      @map("created_by_user_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  createdBy User              @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  members   WorkspaceMember[]
+
+  @@index([createdById])
+  @@map("workspace")
+}
+
+model WorkspaceMember {
+  workspaceId Int           @map("workspace_id")
+  userId      Int           @map("user_id")
+  role        WorkspaceRole
+  createdAt   DateTime      @default(now()) @map("created_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, userId])
+  @@index([userId])
+  @@map("workspace_member")
+}
+// <---- Workspace Models END ---->
