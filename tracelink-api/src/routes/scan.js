@@ -373,4 +373,36 @@ router.post("/results/:resultId/reviews", requireAccount, findReviewableResult, 
 });
 // <---- Manual Result Review END ---->
 
+// <---- Scan Result Details START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+router.get("/results/:resultId", requireAccount, async (req, res) => {
+  const resultId = Number(req.params.resultId);
+  if (!/^[1-9][0-9]*$/.test(req.params.resultId) || resultId > 2147483647) {
+    return res.status(400).json({ error: "Invalid scan result ID" });
+  }
+
+  const result = await prisma.scanResult.findFirst({
+    where: { id: resultId, job: accessibleJobWhere(res.locals.account.id) },
+    include: {
+      url: { select: { originalUrl: true, normalizedUrl: true, sourceRowNumber: true } },
+      pageAnalysis: { include: { aiEvaluation: true } },
+      manualReviews: { orderBy: { id: "desc" } },
+    },
+  });
+  if (!result) return res.status(404).json({ error: "Scan result not found" });
+
+  const { pageAnalysis, manualReviews, ...technicalResult } = result;
+  const { aiEvaluation = null, ...analysis } = pageAnalysis ?? {};
+  return res.json({
+    technicalResult,
+    pageAnalysis: pageAnalysis ? analysis : null,
+    aiEvaluation,
+    effectiveStatus: manualReviews[0]?.overrideStatus ?? result.technicalStatus,
+    manualReviews,
+  });
+});
+// <---- Scan Result Details END ---->
+
+
 module.exports = router;
