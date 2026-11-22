@@ -2,6 +2,7 @@ require("dotenv").config();
 const { Worker } = require("bullmq");
 const IORedis = require("ioredis");
 const prisma = require("./lib/prisma");
+const { analyzeHtml } = require("./lib/analyzePage");
 
 const connection = new IORedis(process.env.REDIS_URL, {
   maxRetriesPerRequest: null,
@@ -9,6 +10,7 @@ const connection = new IORedis(process.env.REDIS_URL, {
 
 const TIMEOUT_MS = 10000; // 10 seconds
 const MAX_REDIRECTS = 10;
+const MAX_HTML_BYTES = 2 * 1024 * 1024; // read at most 2 MB of a page
 
 // Turns an HTTP status code into the rubric categories we care about.
 function classifyStatus(status) {
@@ -18,6 +20,35 @@ function classifyStatus(status) {
   if (status >= 400 && status < 500) return "CLIENT_ERROR";
   if (status >= 500) return "SERVER_ERROR";
   return "UNKNOWN";
+}
+
+// Only these content types are treated as retrievable webpages.
+function isHtml(contentType) {
+  return /text\/html|application\/xhtml\+xml/i.test(contentType || "");
+}
+
+// Reads a response body as text, stopping once `maxBytes` have been read.
+async function readBodyLimited(response, maxBytes) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks = [];
+  let received = 0;
+
+  while (received < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+  }
+  await reader.cancel().catch(() => {}); // stop downloading anything beyond the limit
+
+  const bytes = Buffer.concat(chunks).subarray(0, maxBytes);
+  const charset = /charset=([^;\s]+)/i.exec(response.headers.get("content-type") || "")?.[1];
+  try {
+    return new TextDecoder(charset || "utf-8").decode(bytes);
+  } catch {
+    return new TextDecoder("utf-8").decode(bytes); // unknown charset label
+  }
 }
 
 // Manually follows redirects ourselves (instead of letting fetch do it
@@ -39,13 +70,30 @@ async function checkUrl(url) {
 
       // 3xx status with a Location header means "keep following"
       if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.get("location")) {
+        await response.body?.cancel().catch(() => {}); // not the final page; discard its body
         redirectCount++;
         currentUrl = new URL(response.headers.get("location"), currentUrl).toString();
         continue;
       }
 
+      const contentType = response.headers.get("content-type") || "";
+
+      // Retrieve the page only when it is accessible HTML. A failure while
+      // reading the body must not change the technical result, so it is caught here.
+      let html = null;
+      if (response.status >= 200 && response.status < 300 && isHtml(contentType)) {
+        try {
+          html = await readBodyLimited(response, MAX_HTML_BYTES);
+        } catch {
+          html = null;
+        }
+      } else {
+        await response.body?.cancel().catch(() => {});
+      }
+
       clearTimeout(timeout);
       return {
+        html,
         httpStatus: response.status,
         statusLabel: classifyStatus(response.status),
         finalUrl: currentUrl,
@@ -53,7 +101,7 @@ async function checkUrl(url) {
         errorType: null,
         errorDetail: null,
         responseTimeMs: Date.now() - startedAt,
-        contentType: (response.headers.get("content-type") || "").slice(0, 120) || null,
+        contentType: contentType.slice(0, 120) || null,
       };
     }
 
@@ -124,6 +172,17 @@ const worker = new Worker(
 
     const result = await checkUrl(url);
 
+    // Page analysis exists only for pages that were actually retrieved.
+    let pageAnalysis;
+    if (result.html !== null && result.html !== undefined) {
+      try {
+        pageAnalysis = { create: analyzeHtml(result.html) };
+      } catch (err) {
+        console.error(`Page analysis failed for ${url}:`, err.message);
+        pageAnalysis = { create: { analysisStatus: "FAILED" } };
+      }
+    }
+
     await prisma.scanResult.create({
       data: {
         scanJobId: jobId,
@@ -137,6 +196,7 @@ const worker = new Worker(
         responseTimeMs: result.responseTimeMs,
         contentType: result.contentType,
         checkedAt: new Date(),
+        ...(pageAnalysis ? { pageAnalysis } : {}),
       },
     });
 

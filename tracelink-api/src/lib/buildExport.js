@@ -15,9 +15,21 @@ const COLUMNS = [
   { header: "Response Time (ms)", key: "responseTimeMs", width: 18 },
   { header: "Content Type", key: "contentType", width: 28 },
   { header: "Checked At", key: "checkedAt", width: 24 },
+  { header: "Page Analysis Status", key: "analysisStatus", width: 22 },
+  { header: "Page Title", key: "pageTitle", width: 40 },
+  { header: "Meta Description", key: "metaDescription", width: 50 },
+  { header: "H1 Count", key: "h1Count", width: 10 },
+  { header: "First H1", key: "firstH1", width: 36 },
+  { header: "H2 Count", key: "h2Count", width: 10 },
+  { header: "Link Count", key: "linkCount", width: 11 },
+  { header: "Form Count", key: "formCount", width: 11 },
+  { header: "Findings", key: "findingsText", width: 40 },
+  { header: "Content Fingerprint", key: "contentFingerprint", width: 30 },
+  { header: "Text Excerpt", key: "textExcerpt", width: 60 },
 ];
 
 function cellValue(row, key) {
+  if (key === "findingsText") return (row.findings || []).join("; ");
   const v = row[key];
   if (v === null || v === undefined) return "";
   if (v instanceof Date) return v.toISOString();
@@ -44,6 +56,7 @@ function buildCsv(rows) {
 function summaryPairs({ job, rows, summary, filters }) {
   const filterText = [
     filters.status.length ? `Status: ${filters.status.join(", ")}` : null,
+    filters.finding.length ? `Finding: ${filters.finding.join(", ")}` : null,
     filters.q ? `Search: "${filters.q}"` : null,
   ].filter(Boolean).join("; ") || "None (all rows)";
 
@@ -63,10 +76,15 @@ function summaryPairs({ job, rows, summary, filters }) {
     ["Invalid URLs (not scanned)", summary.invalidCount],
     ["Duplicate URLs (not scanned)", summary.duplicateCount],
     ["URLs scanned", summary.scannedCount],
+    ["Pages analyzed", summary.analyzedCount],
     [],
     ["Status breakdown (whole job)"],
   ];
   Object.keys(summary.byStatus).sort().forEach((k) => pairs.push([k, summary.byStatus[k]]));
+  pairs.push([], ["Page analysis findings (whole job)"]);
+  const findingKeys = Object.keys(summary.findings || {}).sort();
+  if (findingKeys.length === 0) pairs.push(["None"]);
+  findingKeys.forEach((k) => pairs.push([k, summary.findings[k]]));
   return pairs;
 }
 

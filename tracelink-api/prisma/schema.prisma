@@ -9,7 +9,7 @@ datasource db {
 
 // ---------------------------------------------------------------------------
 // Core pipeline tables from the TraceLink ERD (INT primary keys).
-// Not yet modelled: PAGE_ANALYSIS, AI_EVALUATION,
+// Not yet modelled: AI_EVALUATION,
 // CACHE_RECORD.
 // Add each one together with the feature that uses it.
 // ---------------------------------------------------------------------------
@@ -160,6 +160,7 @@ model ScanResult {
 
   manualReviews ManualReview[]
 
+  pageAnalysis PageAnalysis?
   reviewAssignment ReviewAssignment?
 
   @@index([scanJobId])
@@ -301,3 +302,25 @@ model SupportTicket {
   @@map("support_ticket")
 }
 // <---- Support Ticket Models END ---->
+
+// <---- Page Analysis Model START ---->
+// Author: Amiel Chavez
+// Created date: 20261118
+model PageAnalysis {
+  id                 Int      @id @default(autoincrement()) @map("page_analysis_id")
+  scanResultId       Int      @unique @map("scan_result_id")
+  analysisStatus     String   @map("analysis_status") @db.VarChar(50)
+  title              String?
+  metaDescription    String?  @map("meta_description")
+  headings           Json?
+  linkCount          Int?     @map("link_count")
+  formCount          Int?     @map("form_count")
+  textExcerpt        String?  @map("text_excerpt")
+  contentFingerprint String?  @map("content_fingerprint") @db.VarChar(64)
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  scanResult ScanResult @relation(fields: [scanResultId], references: [id], onDelete: Cascade)
+
+  @@map("page_analysis")
+}
+// <---- Page Analysis Model END ---->

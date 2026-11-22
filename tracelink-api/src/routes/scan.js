@@ -273,7 +273,7 @@ router.get("/jobs/:jobId/export", requireAccount, requireAccessibleJob, async (r
 
   try {
     const filters = parseFilters(req.query);
-    const data = await getJobRows(jobId, filters);
+    const data = await getJobRows(jobId, filters, { full: true });
     if (!data) {
       return res.status(404).json({ error: "Job not found" });
     }
