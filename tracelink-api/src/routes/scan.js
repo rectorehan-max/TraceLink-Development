@@ -87,6 +87,62 @@ router.get("/jobs/:jobId", async (req, res) => {
   });
 });
 
+// <---- Scan Job Diagnostics START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+// GET /api/jobs/:jobId/diagnostics
+router.get("/jobs/:jobId/diagnostics", async (req, res) => {
+  const jobId = Number(req.params.jobId);
+  if (!/^[1-9][0-9]*$/.test(req.params.jobId) || jobId > 2147483647) {
+    return res.status(400).json({ error: "Invalid job ID" });
+  }
+
+  const userId = await getCurrentUserId();
+  const diagnostics = await prisma.$transaction(async (tx) => {
+    const job = await tx.scanJob.findFirst({
+      where: { id: jobId, initiatedByUserId: userId },
+    });
+    if (!job) return null;
+
+    const outcomes = await tx.scanResult.groupBy({
+      by: ["technicalStatus", "failureType"],
+      where: { scanJobId: job.id, checkedAt: { not: null } },
+      _count: { _all: true },
+    });
+
+    let completedUrls = 0;
+    let operationalUrls = 0;
+    const failures = new Map();
+    for (const outcome of outcomes) {
+      const count = outcome._count._all;
+      completedUrls += count;
+      if (outcome.technicalStatus === "OPERATIONAL") {
+        operationalUrls += count;
+      } else {
+        const type = outcome.failureType || outcome.technicalStatus || "UNKNOWN";
+        failures.set(type, (failures.get(type) || 0) + count);
+      }
+    }
+
+    return {
+      jobId: job.id,
+      status: job.scanStatus,
+      createdAt: job.createdAt,
+      startedAt: job.startedAt,
+      completedAt: job.completedAt,
+      totalUrls: job.totalUrls,
+      completedUrls,
+      operationalUrls,
+      failuresByType: Object.fromEntries(failures),
+    };
+  }, { isolationLevel: "RepeatableRead" });
+
+  if (!diagnostics) return res.status(404).json({ error: "Job not found" });
+  return res.json(diagnostics);
+});
+// <---- Scan Job Diagnostics END ---->
+
+
 // GET /api/jobs/:jobId/results?status=A,B&q=text
 // Returns every row of the uploaded file (valid, invalid and duplicate) with
 // this job's scan result attached where one exists. Optional filters narrow
