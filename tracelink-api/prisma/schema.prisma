@@ -53,6 +53,8 @@ model User {
   batches UrlBatch[]
   scanJobs ScanJob[]
 
+  sessions AccountSession[]
+
   @@map("user")
 }
 
@@ -144,3 +146,20 @@ model ScanResult {
   @@index([urlId])
   @@map("scan_result")
 }
+
+// <---- Account Session Model START ---->
+// Author: Amiel Chavez
+// Created date: 20261122
+model AccountSession {
+  id        Int      @id @default(autoincrement()) @map("account_session_id")
+  userId    Int      @map("user_id")
+  tokenHash String   @unique @map("token_hash") @db.VarChar(64)
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("account_session")
+}
+// <---- Account Session Model END ---->
