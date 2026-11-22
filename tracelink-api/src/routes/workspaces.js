@@ -1,8 +1,9 @@
 // Author: Amiel Chavez
 // Created date: 20261122
+const { randomBytes } = require("node:crypto");
 const express = require("express");
 const prisma = require("../lib/prisma");
-const { requireAccount } = require("../lib/accountSession");
+const { hashToken, requireAccount } = require("../lib/accountSession");
 
 const router = express.Router();
 const workspaceFields = { id: true, name: true, createdAt: true };
@@ -194,6 +195,83 @@ router.get("/review-assignments", requireAccount, async (_req, res) => {
   });
 });
 // <---- Workspace Review Assignments END ---->
+
+
+// <---- Workspace Invitations START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+const inviteLifetimeMs = 24 * 60 * 60 * 1000;
+
+router.post("/workspaces/:workspaceId/invitations", requireAccount, requireWorkspaceOwner, async (req, res) => {
+  const { inviteeId } = req.body ?? {};
+  if (!Number.isInteger(inviteeId) || inviteeId < 1 || inviteeId > 2147483647) {
+    return res.status(400).json({ error: "Provide a valid invitee account ID" });
+  }
+
+  const workspaceId = res.locals.workspaceId;
+  const invitee = await prisma.user.findFirst({
+    where: { id: inviteeId, accountStatus: "ACTIVE" },
+    select: { workspaceMemberships: { where: { workspaceId }, select: { workspaceId: true } } },
+  });
+  if (!invitee) return res.status(404).json({ error: "Active account not found" });
+  if (invitee.workspaceMemberships.length) {
+    return res.status(409).json({ error: "Account is already a workspace member" });
+  }
+
+  const token = randomBytes(32).toString("base64url");
+  const invitation = await prisma.workspaceInvite.create({
+    data: { workspaceId, inviteeId, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + inviteLifetimeMs) },
+    select: { id: true, workspaceId: true, inviteeId: true, expiresAt: true },
+  });
+  return res.status(201).json({ invitation, token });
+});
+
+router.delete("/workspaces/:workspaceId/invitations/:inviteId", requireAccount, requireWorkspaceOwner, async (req, res) => {
+  const id = parseUserOrWorkspaceId(req.params.inviteId);
+  if (!id) return res.status(400).json({ error: "Invalid invitation ID" });
+
+  const { count } = await prisma.workspaceInvite.updateMany({
+    where: { id, workspaceId: res.locals.workspaceId, acceptedAt: null, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+  if (!count) return res.status(404).json({ error: "Pending invitation not found" });
+  return res.sendStatus(204);
+});
+
+router.post("/workspace-invitations/accept", requireAccount, async (req, res) => {
+  const token = req.body?.token;
+  if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    return res.status(400).json({ error: "Provide a valid invitation token" });
+  }
+
+  const inviteeId = res.locals.account.id;
+  const tokenHash = hashToken(token);
+  let member;
+  try {
+    member = await prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const { count } = await tx.workspaceInvite.updateMany({
+        where: { tokenHash, inviteeId, revokedAt: null, acceptedAt: null, expiresAt: { gt: now } },
+        data: { acceptedAt: now },
+      });
+      if (!count) return null;
+
+      const invite = await tx.workspaceInvite.findUniqueOrThrow({
+        where: { tokenHash },
+        select: { workspaceId: true },
+      });
+      return tx.workspaceMember.create({
+        data: { workspaceId: invite.workspaceId, userId: inviteeId, role: "MEMBER" },
+      });
+    });
+  } catch (error) {
+    if (error.code !== "P2002") throw error;
+    return res.status(409).json({ error: "Account is already a workspace member" });
+  }
+  if (!member) return res.status(404).json({ error: "Active invitation not found" });
+  return res.status(201).json({ member });
+});
+// <---- Workspace Invitations END ---->
 
 
 module.exports = router;
