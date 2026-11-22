@@ -10,7 +10,7 @@ datasource db {
 // ---------------------------------------------------------------------------
 // Core pipeline tables from the TraceLink ERD (INT primary keys).
 // Not yet modelled: PAGE_ANALYSIS, AI_EVALUATION,
-// CACHE_RECORD, MANUAL_REVIEW, REVIEW_ASSIGNMENT, SUPPORT_TICKET.
+// CACHE_RECORD, REVIEW_ASSIGNMENT, SUPPORT_TICKET.
 // Add each one together with the feature that uses it.
 // ---------------------------------------------------------------------------
 
@@ -57,6 +57,8 @@ model User {
 
   createdWorkspaces Workspace[]
   workspaceMemberships WorkspaceMember[]
+
+  manualReviews ManualReview[]
 
   @@map("user")
 }
@@ -149,6 +151,8 @@ model ScanResult {
   job ScanJob @relation(fields: [scanJobId], references: [id], onDelete: Cascade)
   url Url     @relation(fields: [urlId], references: [id], onDelete: Cascade)
 
+  manualReviews ManualReview[]
+
   @@index([scanJobId])
   @@index([urlId])
   @@map("scan_result")
@@ -208,3 +212,29 @@ model WorkspaceMember {
   @@map("workspace_member")
 }
 // <---- Workspace Models END ---->
+
+// <---- Manual Review Model START ---->
+// Author: Amiel Chavez
+// Created date: 20261122
+enum ManualReviewDecision {
+  CONFIRMED
+  OVERRIDDEN
+}
+
+model ManualReview {
+  id              Int                  @id @default(autoincrement()) @map("manual_review_id")
+  scanResultId    Int                  @map("scan_result_id")
+  reviewerId      Int                  @map("reviewer_user_id")
+  decision        ManualReviewDecision
+  reason          String               @db.VarChar(1000)
+  overrideStatus  String?              @map("override_status") @db.VarChar(50)
+  createdAt       DateTime             @default(now()) @map("created_at")
+
+  scanResult ScanResult @relation(fields: [scanResultId], references: [id], onDelete: Cascade)
+  reviewer   User       @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
+
+  @@index([scanResultId, id])
+  @@index([reviewerId])
+  @@map("manual_review")
+}
+// <---- Manual Review Model END ---->

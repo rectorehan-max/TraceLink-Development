@@ -14,6 +14,15 @@ function workspaceBatchAccess(userId) {
   return { workspace: { members: { some: { userId } } } };
 }
 
+function accessibleJobWhere(userId) {
+  return {
+    OR: [
+      { initiatedByUserId: userId, batch: { workspaceId: null, uploadedByUserId: userId } },
+      { batch: workspaceBatchAccess(userId) },
+    ],
+  };
+}
+
 async function requireAccessibleJob(req, res, next) {
   const jobId = Number(req.params.jobId);
   if (!Number.isInteger(jobId) || jobId < 1 || jobId > 2147483647) {
@@ -24,10 +33,7 @@ async function requireAccessibleJob(req, res, next) {
   const job = await prisma.scanJob.findFirst({
     where: {
       id: jobId,
-      OR: [
-        { initiatedByUserId: userId, batch: { workspaceId: null, uploadedByUserId: userId } },
-        { batch: workspaceBatchAccess(userId) },
-      ],
+      ...accessibleJobWhere(userId),
     },
   });
   if (!job) return res.status(404).json({ error: "Job not found" });
@@ -95,6 +101,66 @@ router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
   });
 });
 
+// <---- Scan Job History START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+// GET /api/jobs?page=1&pageSize=20&status=COMPLETED
+router.get("/jobs", requireAccount, async (req, res) => {
+  const { page = "1", pageSize = "20", status } = req.query;
+  const positiveInteger = (value) =>
+    typeof value === "string" && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value));
+  const offset = (Number(page) - 1) * Number(pageSize);
+  if (!positiveInteger(page) || !positiveInteger(pageSize) || Number(pageSize) > 100 || offset > 2147483647) {
+    return res.status(400).json({ error: "Use a positive page and a pageSize from 1 to 100" });
+  }
+
+  const statuses = ["QUEUED", "PROCESSING", "COMPLETED", "FAILED"];
+  if (status !== undefined && !statuses.includes(status)) {
+    return res.status(400).json({ error: "Invalid scan status" });
+  }
+
+  const userId = res.locals.account.id;
+  const where = { ...accessibleJobWhere(userId), ...(status === undefined ? {} : { scanStatus: status }) };
+  const [total, jobs] = await prisma.$transaction([
+    prisma.scanJob.count({ where }),
+    prisma.scanJob.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: offset,
+      take: Number(pageSize),
+      select: {
+        id: true,
+        urlBatchId: true,
+        scanStatus: true,
+        totalUrls: true,
+        createdAt: true,
+        startedAt: true,
+        completedAt: true,
+        batch: { select: { sourceFilename: true } },
+        _count: { select: { results: { where: { checkedAt: { not: null } } } } },
+      },
+    }),
+  ], { isolationLevel: "RepeatableRead" });
+
+  return res.json({
+    page: Number(page),
+    pageSize: Number(pageSize),
+    total,
+    jobs: jobs.map((job) => ({
+      jobId: job.id,
+      batchId: job.urlBatchId,
+      fileName: job.batch.sourceFilename,
+      status: job.scanStatus,
+      totalUrls: job.totalUrls,
+      completedUrls: job._count.results,
+      createdAt: job.createdAt,
+      startedAt: job.startedAt,
+      completedAt: job.completedAt,
+    })),
+  });
+});
+// <---- Scan Job History END ---->
+
 // GET /api/jobs/:jobId
 // Progress is computed by counting finished SCAN_RESULT rows rather than
 // incrementing a shared counter, which avoids write contention between
@@ -114,6 +180,61 @@ router.get("/jobs/:jobId", requireAccount, requireAccessibleJob, async (_req, re
     completedUrls: completedCount,
   });
 });
+
+// <---- Scan Job Diagnostics START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+// GET /api/jobs/:jobId/diagnostics
+router.get("/jobs/:jobId/diagnostics", requireAccount, async (req, res) => {
+  const jobId = Number(req.params.jobId);
+  if (!/^[1-9][0-9]*$/.test(req.params.jobId) || jobId > 2147483647) {
+    return res.status(400).json({ error: "Invalid job ID" });
+  }
+
+  const userId = res.locals.account.id;
+  const diagnostics = await prisma.$transaction(async (tx) => {
+    const job = await tx.scanJob.findFirst({
+      where: { id: jobId, ...accessibleJobWhere(userId) },
+    });
+    if (!job) return null;
+
+    const outcomes = await tx.scanResult.groupBy({
+      by: ["technicalStatus", "failureType"],
+      where: { scanJobId: job.id, checkedAt: { not: null } },
+      _count: { _all: true },
+    });
+
+    let completedUrls = 0;
+    let operationalUrls = 0;
+    const failures = new Map();
+    for (const outcome of outcomes) {
+      const count = outcome._count._all;
+      completedUrls += count;
+      if (outcome.technicalStatus === "OPERATIONAL") {
+        operationalUrls += count;
+      } else {
+        const type = outcome.failureType || outcome.technicalStatus || "UNKNOWN";
+        failures.set(type, (failures.get(type) || 0) + count);
+      }
+    }
+
+    return {
+      jobId: job.id,
+      status: job.scanStatus,
+      createdAt: job.createdAt,
+      startedAt: job.startedAt,
+      completedAt: job.completedAt,
+      totalUrls: job.totalUrls,
+      completedUrls,
+      operationalUrls,
+      failuresByType: Object.fromEntries(failures),
+    };
+  }, { isolationLevel: "RepeatableRead" });
+
+  if (!diagnostics) return res.status(404).json({ error: "Job not found" });
+  return res.json(diagnostics);
+});
+// <---- Scan Job Diagnostics END ---->
 
 // GET /api/jobs/:jobId/results?status=A,B&q=text
 // Returns every row of the uploaded file (valid, invalid and duplicate) with
@@ -187,5 +308,69 @@ router.get("/jobs/:jobId/export", requireAccount, requireAccessibleJob, async (r
     return res.end();
   }
 });
+
+// <---- Manual Result Review START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+const overrideStatuses = [
+  "OPERATIONAL", "RESTRICTED", "BROKEN", "CLIENT_ERROR", "SERVER_ERROR",
+  "TOO_MANY_REDIRECTS", "TIMEOUT", "NETWORK_ERROR", "UNKNOWN",
+];
+
+async function findReviewableResult(req, res, next) {
+  const resultId = Number(req.params.resultId);
+  if (!/^[1-9][0-9]*$/.test(req.params.resultId) || resultId > 2147483647) {
+    return res.status(400).json({ error: "Invalid scan result ID" });
+  }
+
+  const reviewerId = res.locals.account.id;
+  const result = await prisma.scanResult.findFirst({
+    where: {
+      id: resultId,
+      job: accessibleJobWhere(reviewerId),
+    },
+  });
+  if (!result) return res.status(404).json({ error: "Scan result not found" });
+  if (!result.checkedAt) return res.status(409).json({ error: "Scan result is still processing" });
+  res.locals.reviewResult = result;
+  res.locals.reviewerId = reviewerId;
+  return next();
+}
+
+router.get("/results/:resultId/reviews", requireAccount, findReviewableResult, async (_req, res) => {
+  const result = res.locals.reviewResult;
+  const reviews = await prisma.manualReview.findMany({
+    where: { scanResultId: result.id },
+    orderBy: { id: "desc" },
+  });
+  return res.json({
+    scanResultId: result.id,
+    automatedStatus: result.technicalStatus,
+    effectiveStatus: reviews[0]?.overrideStatus ?? result.technicalStatus,
+    reviews,
+  });
+});
+
+router.post("/results/:resultId/reviews", requireAccount, findReviewableResult, async (req, res) => {
+  const { decision, reason, overrideStatus } = req.body ?? {};
+  if (!["CONFIRMED", "OVERRIDDEN"].includes(decision) ||
+      typeof reason !== "string" || !reason.trim() || reason.trim().length > 1000 ||
+      (decision === "OVERRIDDEN" && !overrideStatuses.includes(overrideStatus)) ||
+      (decision === "CONFIRMED" && overrideStatus != null)) {
+    return res.status(400).json({ error: "Provide a valid decision, reason, and status for overrides" });
+  }
+
+  const review = await prisma.manualReview.create({
+    data: {
+      scanResultId: res.locals.reviewResult.id,
+      reviewerId: res.locals.reviewerId,
+      decision,
+      reason: reason.trim(),
+      overrideStatus: decision === "OVERRIDDEN" ? overrideStatus : null,
+    },
+  });
+  return res.status(201).json(review);
+});
+// <---- Manual Result Review END ---->
 
 module.exports = router;
