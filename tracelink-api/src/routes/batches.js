@@ -13,7 +13,7 @@ const upload = multer({
 });
 
 // POST /api/batches
-// Accepts a CSV or XLSX upload (URLs only), normalizes every row, flags
+// Accepts a CSV or XLSX upload, normalizes every row, flags
 // invalid and duplicate rows, and stores a URL_BATCH. Does NOT start scanning.
 router.post("/batches", requireAccount, upload.single("file"), async (req, res) => {
   if (!req.file) {
@@ -43,7 +43,7 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
   try {
     parsed = await parseUrlFile(req.file);
   } catch (err) {
-    if (err.code === "UNSUPPORTED_FILE_TYPE") {
+    if (["UNSUPPORTED_FILE_TYPE", "MISSING_URL_COLUMN"].includes(err.code)) {
       return res.status(400).json({ error: err.message });
     }
     return res.status(400).json({ error: "Could not read the uploaded file. Check that it is a valid CSV or XLSX." });
