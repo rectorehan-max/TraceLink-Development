@@ -138,6 +138,10 @@ model ScanJob {
   results     ScanResult[]
 
   @@index([urlBatchId])
+  retryOfJobId Int?     @unique @map("retry_of_job_id")
+  retryOfJob   ScanJob? @relation("ScanJobRetry", fields: [retryOfJobId], references: [id], onDelete: SetNull)
+  retryJob     ScanJob? @relation("ScanJobRetry")
+
   @@map("scan_job")
 }
 

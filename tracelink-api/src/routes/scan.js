@@ -43,52 +43,37 @@ async function requireAccessibleJob(req, res, next) {
 }
 // <---- Personal and Workspace Scan Access END ---->
 
-// POST /api/batches/:batchId/scan
-router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
-  const batchId = Number(req.params.batchId);
-  if (!Number.isInteger(batchId) || batchId < 1 || batchId > 2147483647) {
-    return res.status(400).json({ error: "Invalid batch ID" });
-  }
-
-  const batch = await prisma.urlBatch.findFirst({
-    where: {
-      id: batchId,
-      OR: [
-        { workspaceId: null, uploadedByUserId: res.locals.account.id },
-        workspaceBatchAccess(res.locals.account.id),
-      ],
+// <---- Scan Submission and Retry START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+async function createProcessingJob(tx, batch, userId, retryOfJobId) {
+  await tx.urlBatch.update({
+    where: { id: batch.id },
+    data: { batchStatus: "PROCESSING" },
+  });
+  return tx.scanJob.create({
+    data: {
+      urlBatchId: batch.id,
+      initiatedByUserId: userId,
+      retryOfJobId,
+      totalUrls: batch.urls.length,
+      scanStatus: "PROCESSING",
+      startedAt: new Date(),
     },
-    include: { urls: { where: { isProcessable: true } } },
   });
+}
 
-  if (!batch) {
-    return res.status(404).json({ error: "Batch not found" });
-  }
-  if (batch.urls.length === 0) {
-    return res.status(400).json({ error: "No eligible URLs to scan in this batch" });
-  }
+function describeSubmission(job) {
+  return {
+    jobId: job.id,
+    batchId: job.urlBatchId,
+    totalUrls: job.totalUrls,
+    status: job.scanStatus,
+    ...(job.retryOfJobId ? { retryOfJobId: job.retryOfJobId } : {}),
+  };
+}
 
-  const userId = res.locals.account.id;
-
-  // <---- Scan Submission Tracking START ---->
-  // Modified by: Amiel Chavez
-  // Modified date: 20261122
-  const job = await prisma.$transaction(async (tx) => {
-    await tx.urlBatch.update({
-      where: { id: batch.id },
-      data: { batchStatus: "PROCESSING" },
-    });
-    return tx.scanJob.create({
-      data: {
-        urlBatchId: batch.id,
-        initiatedByUserId: userId,
-        totalUrls: batch.urls.length,
-        scanStatus: "PROCESSING",
-        startedAt: new Date(),
-      },
-    });
-  });
-
+async function submitScan(job, batch, res) {
   try {
     await scanQueue.addBulk(
       batch.urls.map((url) => ({
@@ -100,16 +85,57 @@ router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
     await failQueueSubmission(job.id);
     return res.status(503).json({ error: "Could not submit the scan to the queue", jobId: job.id });
   }
-  // <---- Scan Submission Tracking END ---->
+  return res.status(202).json(describeSubmission(job));
+}
 
-  // Respond immediately: the whole point of the queue.
-  return res.status(202).json({
-    jobId: job.id,
-    batchId: batch.id,
-    totalUrls: job.totalUrls,
-    status: job.scanStatus,
+// POST /api/batches/:batchId/scan
+router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
+  const batchId = Number(req.params.batchId);
+  if (!Number.isInteger(batchId) || batchId < 1 || batchId > 2147483647) {
+    return res.status(400).json({ error: "Invalid batch ID" });
+  }
+
+  const userId = res.locals.account.id;
+  const batch = await prisma.urlBatch.findFirst({
+    where: {
+      id: batchId,
+      OR: [{ workspaceId: null, uploadedByUserId: userId }, workspaceBatchAccess(userId)],
+    },
+    include: { urls: { where: { isProcessable: true } } },
   });
+  if (!batch) return res.status(404).json({ error: "Batch not found" });
+  if (!batch.urls.length) return res.status(400).json({ error: "No eligible URLs to scan in this batch" });
+
+  const job = await prisma.$transaction((tx) => createProcessingJob(tx, batch, userId));
+  return submitScan(job, batch, res);
 });
+
+router.post("/jobs/:jobId/retry", requireAccount, requireAccessibleJob, async (_req, res) => {
+  const source = res.locals.scanJob;
+  const userId = res.locals.account.id;
+  if (source.scanStatus !== "FAILED") return res.status(409).json({ error: "Only failed scans can be retried" });
+
+  const retry = await prisma.$transaction(async (tx) => {
+    // Serialize duplicate requests with job creation and completion for this batch.
+    await tx.$queryRaw`SELECT url_batch_id FROM url_batch WHERE url_batch_id = ${source.urlBatchId} FOR UPDATE`;
+    const current = await tx.scanJob.findFirst({
+      where: { id: source.id, ...accessibleJobWhere(userId) },
+      include: { retryJob: true, batch: { include: { urls: { where: { isProcessable: true } } } } },
+    });
+    if (!current) return { error: "missing" };
+    if (current.retryJob) return { existing: current.retryJob };
+    if (!current.batch.urls.length) return { error: "empty" };
+    const job = await createProcessingJob(tx, current.batch, userId, current.id);
+    return { job, batch: current.batch };
+  });
+
+  if (retry.error === "missing") return res.status(404).json({ error: "Job not found" });
+  if (retry.error === "empty") return res.status(409).json({ error: "No eligible URLs to retry" });
+  if (retry.existing) return res.json(describeSubmission(retry.existing));
+  return submitScan(retry.job, retry.batch, res);
+});
+// <---- Scan Submission and Retry END ---->
+
 
 // <---- Scan Job History START ---->
 // Modified by: Amiel Chavez
