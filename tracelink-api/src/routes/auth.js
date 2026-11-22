@@ -73,9 +73,17 @@ router.post("/auth/login", async (req, res) => {
 
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + sessionDurationMs);
-  await prisma.accountSession.create({
-    data: { userId: user.id, tokenHash: hashToken(token), expiresAt },
+  const session = await prisma.$transaction(async (tx) => {
+    // Serialize session creation with password changes, then recheck the verified hash.
+    const [current] = await tx.$queryRaw`
+      SELECT password_hash, account_status FROM "user" WHERE user_id = ${user.id} FOR UPDATE
+    `;
+    if (current?.password_hash !== user.passwordHash || current.account_status !== "ACTIVE") return null;
+    return tx.accountSession.create({
+      data: { userId: user.id, tokenHash: hashToken(token), expiresAt },
+    });
   });
+  if (!session) return res.status(401).json({ error: "Invalid email or password" });
   res.set("Cache-Control", "no-store");
   return res.json({ token, expiresAt });
 });
@@ -92,5 +100,52 @@ router.post("/auth/logout", async (req, res) => {
   return res.sendStatus(204);
 });
 // <---- Account Sessions END ---->
+
+// <---- Account Profile and Password START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+router.patch("/auth/me", requireAccount, async (req, res) => {
+  const fullName = typeof req.body?.fullName === "string" ? req.body.fullName.trim() : "";
+  if (!fullName || fullName.length > 150 || fullName.includes("\0")) {
+    return res.status(400).json({ error: "Provide a display name of 1 to 150 characters" });
+  }
+
+  const account = await prisma.user.update({
+    where: { id: res.locals.account.id },
+    data: { fullName },
+    select: accountFields,
+  });
+  return res.json({ account });
+});
+
+router.patch("/auth/me/password", requireAccount, async (req, res) => {
+  const { currentPassword, newPassword } = req.body ?? {};
+  if (typeof currentPassword !== "string" || currentPassword.length < 12 || currentPassword.length > 128 ||
+      typeof newPassword !== "string" || newPassword.length < 12 || newPassword.length > 128 ||
+      currentPassword === newPassword) {
+    return res.status(400).json({ error: "Provide your current password and a different password of 12 to 128 characters" });
+  }
+
+  const userId = res.locals.account.id;
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
+  if (!await verifyPassword(currentPassword, user?.passwordHash)) {
+    return res.status(401).json({ error: "Current password is incorrect" });
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+  const changed = await prisma.$transaction(async (tx) => {
+    const { count } = await tx.user.updateMany({
+      where: { id: userId, passwordHash: user.passwordHash, accountStatus: "ACTIVE" },
+      data: { passwordHash },
+    });
+    if (!count) return false;
+    await tx.accountSession.deleteMany({ where: { userId } });
+    return true;
+  });
+  if (!changed) return res.status(409).json({ error: "Account credentials changed. Sign in again." });
+  return res.sendStatus(204);
+});
+// <---- Account Profile and Password END ---->
+
 
 module.exports = router;
