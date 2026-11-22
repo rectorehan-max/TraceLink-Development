@@ -26,4 +26,13 @@ async function requireAccount(req, res, next) {
 }
 // <---- Account Session Authentication END ---->
 
-module.exports = { hashToken, readToken, requireAccount };
+async function requireSupport(_req, res, next) {
+  const support = await prisma.user.findFirst({
+    where: { id: res.locals.account.id, internalRole: "SUPPORT", accountStatus: "ACTIVE" },
+    select: { id: true },
+  });
+  if (!support) return res.status(403).json({ error: "Internal support access required" });
+  return next();
+}
+
+module.exports = { hashToken, readToken, requireAccount, requireSupport };

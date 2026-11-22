@@ -2,7 +2,7 @@
 // Created date: 20261122
 const express = require("express");
 const prisma = require("../lib/prisma");
-const { requireAccount } = require("../lib/accountSession");
+const { requireAccount, requireSupport } = require("../lib/accountSession");
 
 const router = express.Router();
 
@@ -42,15 +42,6 @@ router.get("/support/tickets/:ticketId", requireAccount, async (req, res) => {
 // <---- Personal Support Tickets END ---->
 
 // <---- Internal Support Queue START ---->
-async function requireSupport(_req, res, next) {
-  const support = await prisma.user.findFirst({
-    where: { id: res.locals.account.id, internalRole: "SUPPORT", accountStatus: "ACTIVE" },
-    select: { id: true },
-  });
-  if (!support) return res.status(403).json({ error: "Internal support access required" });
-  return next();
-}
-
 async function listTickets(req, res, where) {
   const { beforeId, limit = "20" } = req.query;
   const take = positiveId(limit);
