@@ -166,4 +166,69 @@ router.get("/jobs/:jobId/export", async (req, res) => {
   }
 });
 
+// <---- Manual Result Review START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+const overrideStatuses = [
+  "OPERATIONAL", "RESTRICTED", "BROKEN", "CLIENT_ERROR", "SERVER_ERROR",
+  "TOO_MANY_REDIRECTS", "TIMEOUT", "NETWORK_ERROR", "UNKNOWN",
+];
+
+async function findReviewableResult(req, res, next) {
+  const resultId = Number(req.params.resultId);
+  if (!/^[1-9][0-9]*$/.test(req.params.resultId) || resultId > 2147483647) {
+    return res.status(400).json({ error: "Invalid scan result ID" });
+  }
+
+  const reviewerId = await getCurrentUserId();
+  const result = await prisma.scanResult.findFirst({
+    where: {
+      id: resultId,
+      job: { initiatedByUserId: reviewerId, batch: { uploadedByUserId: reviewerId } },
+    },
+  });
+  if (!result) return res.status(404).json({ error: "Scan result not found" });
+  if (!result.checkedAt) return res.status(409).json({ error: "Scan result is still processing" });
+  res.locals.reviewResult = result;
+  res.locals.reviewerId = reviewerId;
+  return next();
+}
+
+router.get("/results/:resultId/reviews", findReviewableResult, async (_req, res) => {
+  const result = res.locals.reviewResult;
+  const reviews = await prisma.manualReview.findMany({
+    where: { scanResultId: result.id },
+    orderBy: { id: "desc" },
+  });
+  return res.json({
+    scanResultId: result.id,
+    automatedStatus: result.technicalStatus,
+    effectiveStatus: reviews[0]?.overrideStatus ?? result.technicalStatus,
+    reviews,
+  });
+});
+
+router.post("/results/:resultId/reviews", findReviewableResult, async (req, res) => {
+  const { decision, reason, overrideStatus } = req.body ?? {};
+  if (!["CONFIRMED", "OVERRIDDEN"].includes(decision) ||
+      typeof reason !== "string" || !reason.trim() || reason.trim().length > 1000 ||
+      (decision === "OVERRIDDEN" && !overrideStatuses.includes(overrideStatus)) ||
+      (decision === "CONFIRMED" && overrideStatus != null)) {
+    return res.status(400).json({ error: "Provide a valid decision, reason, and status for overrides" });
+  }
+
+  const review = await prisma.manualReview.create({
+    data: {
+      scanResultId: res.locals.reviewResult.id,
+      reviewerId: res.locals.reviewerId,
+      decision,
+      reason: reason.trim(),
+      overrideStatus: decision === "OVERRIDDEN" ? overrideStatus : null,
+    },
+  });
+  return res.status(201).json(review);
+});
+// <---- Manual Result Review END ---->
+
+
 module.exports = router;
