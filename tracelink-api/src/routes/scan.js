@@ -60,6 +60,67 @@ router.post("/batches/:batchId/scan", async (req, res) => {
   });
 });
 
+// <---- Scan Job History START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+// GET /api/jobs?page=1&pageSize=20&status=COMPLETED
+router.get("/jobs", async (req, res) => {
+  const { page = "1", pageSize = "20", status } = req.query;
+  const positiveInteger = (value) =>
+    typeof value === "string" && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value));
+  const offset = (Number(page) - 1) * Number(pageSize);
+  if (!positiveInteger(page) || !positiveInteger(pageSize) || Number(pageSize) > 100 || offset > 2147483647) {
+    return res.status(400).json({ error: "Use a positive page and a pageSize from 1 to 100" });
+  }
+
+  const statuses = ["QUEUED", "PROCESSING", "COMPLETED", "FAILED"];
+  if (status !== undefined && !statuses.includes(status)) {
+    return res.status(400).json({ error: "Invalid scan status" });
+  }
+
+  const userId = await getCurrentUserId();
+  const where = { initiatedByUserId: userId, ...(status === undefined ? {} : { scanStatus: status }) };
+  const [total, jobs] = await prisma.$transaction([
+    prisma.scanJob.count({ where }),
+    prisma.scanJob.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: offset,
+      take: Number(pageSize),
+      select: {
+        id: true,
+        urlBatchId: true,
+        scanStatus: true,
+        totalUrls: true,
+        createdAt: true,
+        startedAt: true,
+        completedAt: true,
+        batch: { select: { sourceFilename: true } },
+        _count: { select: { results: { where: { checkedAt: { not: null } } } } },
+      },
+    }),
+  ], { isolationLevel: "RepeatableRead" });
+
+  return res.json({
+    page: Number(page),
+    pageSize: Number(pageSize),
+    total,
+    jobs: jobs.map((job) => ({
+      jobId: job.id,
+      batchId: job.urlBatchId,
+      fileName: job.batch.sourceFilename,
+      status: job.scanStatus,
+      totalUrls: job.totalUrls,
+      completedUrls: job._count.results,
+      createdAt: job.createdAt,
+      startedAt: job.startedAt,
+      completedAt: job.completedAt,
+    })),
+  });
+});
+// <---- Scan Job History END ---->
+
+
 // GET /api/jobs/:jobId
 // Progress is computed by counting finished SCAN_RESULT rows rather than
 // incrementing a shared counter, which avoids write contention between
