@@ -2,7 +2,7 @@
 // Created date: 20261122
 const express = require("express");
 const prisma = require("../lib/prisma");
-const { requireAccount, requireSupport } = require("../lib/accountSession");
+const { requireAccount, requireInternalRole } = require("../lib/accountSession");
 const { scanQueue } = require("../queue/queue");
 
 const router = express.Router();
@@ -43,7 +43,7 @@ const readQueue = boundedProbe(async () => {
   return Object.fromEntries(queueStates.map((state) => [state, counts[state] ?? 0]));
 });
 
-router.get("/operations/health", requireAccount, requireSupport, async (_req, res) => {
+router.get("/operations/health", requireAccount, requireInternalRole("SUPPORT", "ADMIN", "OPERATOR"), async (_req, res) => {
   const [database, queue] = await Promise.all([readDatabase(), readQueue()]);
   const healthy = database.status === "ok" && queue.status === "ok";
   return res.status(healthy ? 200 : 503).json({ status: healthy ? "ok" : "degraded", database, queue });
