@@ -16,7 +16,7 @@ async function requireAccount(req, res, next) {
 
   const session = await prisma.accountSession.findFirst({
     where: { tokenHash: hashToken(token), expiresAt: { gt: new Date() }, user: { accountStatus: "ACTIVE" } },
-    select: { user: { select: { id: true, fullName: true, email: true, accountStatus: true } } },
+    select: { user: { select: { id: true, fullName: true, email: true, accountStatus: true, internalRole: true } } },
   });
   if (!session) return res.status(401).json({ error: "Sign-in required" });
 
@@ -26,13 +26,24 @@ async function requireAccount(req, res, next) {
 }
 // <---- Account Session Authentication END ---->
 
-async function requireSupport(_req, res, next) {
-  const support = await prisma.user.findFirst({
-    where: { id: res.locals.account.id, internalRole: "SUPPORT", accountStatus: "ACTIVE" },
-    select: { id: true },
-  });
-  if (!support) return res.status(403).json({ error: "Internal support access required" });
-  return next();
+// <---- Internal Role Authorization START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261124
+function requireInternalRole(...roles) {
+  return (_req, res, next) => {
+    const account = res.locals.account;
+    if (!account) return res.status(401).json({ error: "Sign-in required" });
+    if (!roles.includes(account.internalRole)) {
+      const message = roles.length === 1 && roles[0] === "SUPPORT"
+        ? "Internal support access required"
+        : "Internal role access required";
+      return res.status(403).json({ error: message });
+    }
+    return next();
+  };
 }
 
-module.exports = { hashToken, readToken, requireAccount, requireSupport };
+const requireSupport = requireInternalRole("SUPPORT");
+// <---- Internal Role Authorization END ---->
+
+module.exports = { hashToken, readToken, requireAccount, requireInternalRole, requireSupport };

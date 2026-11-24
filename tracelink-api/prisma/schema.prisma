@@ -284,6 +284,8 @@ model ReviewAssignment {
 enum InternalRole {
   USER
   SUPPORT
+  ADMIN
+  OPERATOR
 }
 
 enum SupportTicketStatus {
