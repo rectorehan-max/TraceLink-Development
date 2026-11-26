@@ -1,30 +1,44 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
-import {
-  CheckCircle2,
-  CloudUpload,
-  FileText,
-  Play,
-  X,
-} from "lucide-react";
+import { FileSpreadsheet, Play, Upload, User, Users, X } from "lucide-react";
 
-function NewScan({ onStartScan, isScanning = false }) {
+import PageHeader from "../components/PageHeader";
+import { WORKSPACE_ROLES } from "../lib/status";
+
+const ACCEPT =
+  ".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+function isSupported(file) {
+  const name = file.name.toLowerCase();
+  return name.endsWith(".csv") || name.endsWith(".xlsx");
+}
+
+function formatSize(bytes) {
+  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function NewScan({ workspaces, defaultWorkspace, isScanning = false, onStartScan, onManageWorkspaces }) {
   const fileInputRef = useRef(null);
+  const errorId = useId();
 
   const [selectedFile, setSelectedFile] = useState(null);
+  const [scopeId, setScopeId] = useState(defaultWorkspace?.id ?? null);
+  const [keyword, setKeyword] = useState("");
+  const keywordId = useId();
+  const keywordHintId = useId();
   const [error, setError] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
 
-  function handleFileChange(event) {
-    const file = event.target.files?.[0];
+  const workspace = workspaces.find((item) => item.id === scopeId) || null;
 
-    if (!file) {
-      return;
-    }
+  function chooseFile(file) {
+    if (!file) return;
 
-    const lowerName = file.name.toLowerCase();
-    if (!lowerName.endsWith(".csv") && !lowerName.endsWith(".xlsx")) {
+    if (!isSupported(file)) {
       setSelectedFile(null);
-      setError("Please select a CSV or XLSX file.");
+      setError(`${file.name} isn't a CSV or XLSX file. Save the sheet in one of those formats and try again.`);
       return;
     }
 
@@ -35,139 +49,247 @@ function NewScan({ onStartScan, isScanning = false }) {
   function handleRemoveFile() {
     setSelectedFile(null);
     setError("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
 
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
+  function handleDrop(event) {
+    event.preventDefault();
+    setIsDragging(false);
+    if (!isScanning) chooseFile(event.dataTransfer.files?.[0]);
   }
 
   async function handleStartScan() {
     if (!selectedFile) {
-      setError("Select a CSV or XLSX file before starting a scan.");
+      setError("Choose a CSV or XLSX file first.");
       return;
     }
 
     setError("");
-
     try {
-      await onStartScan(selectedFile);
+      await onStartScan(selectedFile, workspace, keyword);
     } catch (err) {
-      setError(err.message || "Failed to start scan.");
+      setError(err.message || "The scan didn't start. Try again.");
     }
   }
 
   return (
-    <div className="content-wrap">
-      <section className="page-heading">
-        <div>
-          <span className="section-kicker">
-            URL VALIDATION
-          </span>
+    <div className="page">
+      <PageHeader title="New scan">
+        Upload a spreadsheet of URLs. TraceLink checks each one and reports which still work.
+      </PageHeader>
 
-          <h1>New Scan</h1>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept={ACCEPT}
+        onChange={(event) => chooseFile(event.target.files?.[0])}
+        hidden
+      />
 
-          <p>
-            Upload a CSV or XLSX file containing URLs to initiate a batch scan.
-          </p>
-        </div>
-      </section>
-
-      <section className="upload-card">
-        <div className="upload-card-header">
-          <div>
-            <h3>Upload URL Batch</h3>
-
-            <p>
-              Upload a CSV or XLSX file containing the URLs you want TraceLink to
-              validate.
-            </p>
-          </div>
-        </div>
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          onChange={handleFileChange}
-          hidden
-        />
-
-        {!selectedFile ? (
-          <div className="upload-dropzone">
-            <div className="upload-dropzone-icon">
-              <CloudUpload size={26} />
-            </div>
-
-            <div className="upload-dropzone-content">
-              <strong>Upload URL batch</strong>
-
-              <p>
-                Select a CSV or XLSX file containing the URLs you want to scan.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              className="button button-secondary"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isScanning}
-            >
-              <FileText size={16} />
-              Choose File
-            </button>
-          </div>
-        ) : (
-          <div className="selected-file">
-            <div className="selected-file-info">
-              <FileText size={22} />
-
+      <div className="split">
+        <div className="split-main">
+          <section className="panel" aria-labelledby="file-heading">
+            <div className="panel-head">
               <div>
-                <strong>{selectedFile.name}</strong>
+                <h2 id="file-heading">File</h2>
+                <p>CSV or XLSX, one URL per row.</p>
+              </div>
+            </div>
+            <div className="panel-body">
+              {!selectedFile ? (
+                <div
+                  className={`dropzone${isDragging ? " is-dragging" : ""}`}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={handleDrop}
+                >
+                  <span className="dropzone-icon" aria-hidden="true">
+                    <Upload size={22} />
+                  </span>
+                  <p className="dropzone-title">Drop your file here</p>
+                  <p className="dropzone-hint">or</p>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isScanning}
+                    aria-describedby={error ? errorId : undefined}
+                  >
+                    Browse files
+                  </button>
+                </div>
+              ) : (
+                <div className="file-chip">
+                  <FileSpreadsheet size={22} className="file-chip-icon" aria-hidden="true" />
+                  <div className="file-chip-text">
+                    <strong>{selectedFile.name}</strong>
+                    <span>{formatSize(selectedFile.size)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={handleRemoveFile}
+                    aria-label={`Remove ${selectedFile.name}`}
+                    disabled={isScanning}
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
 
-                <p>
-                  {(selectedFile.size / 1024).toFixed(2)} KB
+          <section className="panel" aria-labelledby="keyword-heading">
+            <div className="panel-head">
+              <div>
+                <h2 id="keyword-heading">Target keyword</h2>
+                <p>Optional. With a keyword, pages that load are also checked for relevance and quality.</p>
+              </div>
+            </div>
+            <div className="panel-body">
+              <div className="field">
+                <label htmlFor={keywordId}>Keyword</label>
+                <input
+                  id={keywordId}
+                  type="text"
+                  maxLength={250}
+                  placeholder="e.g. project management software"
+                  aria-describedby={keywordHintId}
+                  value={keyword}
+                  onChange={(event) => setKeyword(event.target.value)}
+                />
+                <p id={keywordHintId} className="field-hint">
+                  Leave blank to skip the AI evaluation. The evaluator is currently a mock, labelled as such in the results.
                 </p>
               </div>
             </div>
+          </section>
 
+          <section className="panel" aria-labelledby="save-heading">
+            <div className="panel-head">
+              <div>
+                <h2 id="save-heading">Save to</h2>
+                <p>Choose who can open and export this scan.</p>
+              </div>
+            </div>
+            <div className="panel-body">
+              <fieldset className="choice-list">
+                <legend className="sr-only">Save to</legend>
+                <label className={`choice${scopeId === null ? " is-selected" : ""}`}>
+                  <input
+                    type="radio"
+                    name="scope"
+                    checked={scopeId === null}
+                    onChange={() => setScopeId(null)}
+                  />
+                  <User size={18} aria-hidden="true" />
+                  <span className="choice-text">
+                    <strong>Personal</strong>
+                    <small>Only you</small>
+                  </span>
+                </label>
+                {workspaces.map((item) => (
+                  <label key={item.id} className={`choice${scopeId === item.id ? " is-selected" : ""}`}>
+                    <input
+                      type="radio"
+                      name="scope"
+                      checked={scopeId === item.id}
+                      onChange={() => setScopeId(item.id)}
+                    />
+                    <Users size={18} aria-hidden="true" />
+                    <span className="choice-text">
+                      <strong>{item.name}</strong>
+                      <small>Workspace, you're {WORKSPACE_ROLES[item.role]?.toLowerCase() ?? "a member"}</small>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              {workspaces.length === 0 && (
+                <p className="panel-note">
+                  Want to share scans with your team?{" "}
+                  <button type="button" className="link-button" onClick={onManageWorkspaces}>
+                    Create a workspace
+                  </button>
+                </p>
+              )}
+            </div>
+          </section>
+
+          {error && (
+            <p id={errorId} className="banner banner-error" role="alert">
+              {error}
+            </p>
+          )}
+
+          <div className="form-actions">
             <button
               type="button"
-              className="icon-button"
-              onClick={handleRemoveFile}
-              aria-label="Remove selected file"
-              disabled={isScanning}
+              className="button button-primary button-large"
+              onClick={handleStartScan}
+              disabled={!selectedFile || isScanning}
             >
-              <X size={18} />
+              <Play size={16} aria-hidden="true" />
+              {isScanning ? "Starting scan…" : "Start scan"}
             </button>
+            <span className="form-actions-note">
+              {selectedFile
+                ? `Saving to ${workspace ? workspace.name : "Personal"}.`
+                : "Choose a file to continue."}
+            </span>
           </div>
-        )}
-
-        {error && (
-          <p className="form-error">
-            {error}
-          </p>
-        )}
-
-        {selectedFile && (
-          <div className="upload-ready">
-            <CheckCircle2 size={18} />
-            <span>File ready for batch processing</span>
-          </div>
-        )}
-
-        <div className="upload-actions">
-          <button
-            type="button"
-            className="button button-primary"
-            onClick={handleStartScan}
-            disabled={!selectedFile || isScanning}
-          >
-            <Play size={17} />
-
-            {isScanning ? "Starting Scan..." : "Start Scan"}
-          </button>
         </div>
-      </section>
+
+        <aside className="split-side panel" aria-labelledby="format-heading">
+          <div className="panel-head">
+            <div>
+              <h2 id="format-heading">File format</h2>
+            </div>
+          </div>
+          <div className="panel-body help">
+            <p>
+              Put one URL per row. A header such as <code>url</code>, <code>link</code> or{" "}
+              <code>page</code> helps TraceLink find the right column; without one, it reads the
+              first column.
+            </p>
+
+            <table className="sheet-sample" aria-label="Example spreadsheet">
+              <thead>
+                <tr>
+                  <th scope="col">
+                    <span className="sr-only">Row</span>
+                  </th>
+                  <th scope="col">A</th>
+                  <th scope="col">B</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">1</th>
+                  <td>title</td>
+                  <td>url</td>
+                </tr>
+                <tr>
+                  <th scope="row">2</th>
+                  <td>Pricing</td>
+                  <td>example.com/pricing</td>
+                </tr>
+                <tr>
+                  <th scope="row">3</th>
+                  <td>Blog</td>
+                  <td>example.com/blog</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <p className="muted">
+              Invalid rows and repeats of an earlier row are kept in the results but not checked.
+            </p>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }
