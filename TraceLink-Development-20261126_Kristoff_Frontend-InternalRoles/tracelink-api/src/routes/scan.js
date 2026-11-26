@@ -2,7 +2,7 @@ const express = require("express");
 const prisma = require("../lib/prisma");
 const { scanQueue } = require("../queue/queue");
 const { failQueueSubmission } = require("../lib/scanOutcomes");
-const { requireAccount } = require("../lib/accountSession");
+const { requireAccount, requireInternalRole } = require("../lib/accountSession");
 const { getJobRows, parseFilters } = require("../lib/jobRows");
 const { buildCsv, buildXlsx } = require("../lib/buildExport");
 
@@ -222,56 +222,113 @@ router.get("/jobs/:jobId", requireAccount, requireAccessibleJob, async (_req, re
 // Modified by: Amiel Chavez
 // Modified date: 20261122
 // GET /api/jobs/:jobId/diagnostics
-router.get("/jobs/:jobId/diagnostics", requireAccount, async (req, res) => {
-  const jobId = Number(req.params.jobId);
-  if (!/^[1-9][0-9]*$/.test(req.params.jobId) || jobId > 2147483647) {
-    return res.status(400).json({ error: "Invalid job ID" });
-  }
-
-  const userId = res.locals.account.id;
-  const diagnostics = await prisma.$transaction(async (tx) => {
-    const job = await tx.scanJob.findFirst({
-      where: { id: jobId, ...accessibleJobWhere(userId) },
-    });
-    if (!job) return null;
-
-    const outcomes = await tx.scanResult.groupBy({
-      by: ["technicalStatus", "failureType"],
-      where: { scanJobId: job.id, checkedAt: { not: null } },
-      _count: { _all: true },
-    });
-
-    let completedUrls = 0;
-    let operationalUrls = 0;
-    const failures = new Map();
-    for (const outcome of outcomes) {
-      const count = outcome._count._all;
-      completedUrls += count;
-      if (outcome.technicalStatus === "OPERATIONAL") {
-        operationalUrls += count;
-      } else {
-        const type = outcome.failureType || outcome.technicalStatus || "UNKNOWN";
-        failures.set(type, (failures.get(type) || 0) + count);
-      }
+function jobDiagnostics(scope) {
+  return async (req, res) => {
+    const jobId = Number(req.params.jobId);
+    if (!/^[1-9][0-9]*$/.test(req.params.jobId) || jobId > 2147483647) {
+      return res.status(400).json({ error: "Invalid job ID" });
     }
 
-    return {
-      jobId: job.id,
-      status: job.scanStatus,
-      createdAt: job.createdAt,
-      startedAt: job.startedAt,
-      completedAt: job.completedAt,
-      totalUrls: job.totalUrls,
-      completedUrls,
-      operationalUrls,
-      failuresByType: Object.fromEntries(failures),
-    };
-  }, { isolationLevel: "RepeatableRead" });
+    const diagnostics = await prisma.$transaction(async (tx) => {
+      const job = await tx.scanJob.findFirst({
+        where: { id: jobId, ...scope(res.locals.account.id) },
+      });
+      if (!job) return null;
 
-  if (!diagnostics) return res.status(404).json({ error: "Job not found" });
-  return res.json(diagnostics);
-});
+      const outcomes = await tx.scanResult.groupBy({
+        by: ["technicalStatus", "failureType"],
+        where: { scanJobId: job.id, checkedAt: { not: null } },
+        _count: { _all: true },
+      });
+
+      let completedUrls = 0;
+      let operationalUrls = 0;
+      const failures = new Map();
+      for (const outcome of outcomes) {
+        const count = outcome._count._all;
+        completedUrls += count;
+        if (outcome.technicalStatus === "OPERATIONAL") {
+          operationalUrls += count;
+        } else {
+          const type = outcome.failureType || outcome.technicalStatus || "UNKNOWN";
+          failures.set(type, (failures.get(type) || 0) + count);
+        }
+      }
+
+      return {
+        jobId: job.id,
+        status: job.scanStatus,
+        createdAt: job.createdAt,
+        startedAt: job.startedAt,
+        completedAt: job.completedAt,
+        totalUrls: job.totalUrls,
+        completedUrls,
+        operationalUrls,
+        failuresByType: Object.fromEntries(failures),
+      };
+    }, { isolationLevel: "RepeatableRead" });
+
+    if (!diagnostics) return res.status(404).json({ error: "Job not found" });
+    return res.json(diagnostics);
+  };
+}
+
+router.get("/jobs/:jobId/diagnostics", requireAccount, jobDiagnostics(accessibleJobWhere));
 // <---- Scan Job Diagnostics END ---->
+
+// <---- Platform Job Inspection START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261126
+const requireAdministrator = requireInternalRole("ADMIN");
+
+function parseJobSearchNumber(value) {
+  return typeof value === "string" && /^[1-9][0-9]*$/.test(value) && Number(value) <= 2147483647
+    ? Number(value)
+    : null;
+}
+
+router.get("/admin/jobs", requireAccount, requireAdministrator, async (req, res) => {
+  const { jobId, status, beforeId, limit = "20" } = req.query;
+  const id = jobId === undefined ? undefined : parseJobSearchNumber(jobId);
+  const before = beforeId === undefined ? undefined : parseJobSearchNumber(beforeId);
+  const take = parseJobSearchNumber(limit);
+  if (id === null || before === null || !take || take > 100) {
+    return res.status(400).json({ error: "Use valid job and cursor IDs and a limit from 1 to 100" });
+  }
+  if (status !== undefined && !["QUEUED", "PROCESSING", "COMPLETED", "FAILED"].includes(status)) {
+    return res.status(400).json({ error: "Invalid scan status" });
+  }
+
+  const jobs = await prisma.scanJob.findMany({
+    where: {
+      id: { equals: id, lt: before },
+      scanStatus: status,
+    },
+    orderBy: { id: "desc" },
+    take: take + 1,
+    select: {
+      id: true,
+      scanStatus: true,
+      totalUrls: true,
+      createdAt: true,
+      startedAt: true,
+      completedAt: true,
+      _count: { select: { results: { where: { checkedAt: { not: null } } } } },
+    },
+  });
+
+  const page = jobs.slice(0, take);
+  return res.json({
+    jobs: page.map(({ id, scanStatus, _count, ...job }) => ({
+      jobId: id, status: scanStatus, completedUrls: _count.results, ...job,
+    })),
+    nextBeforeId: jobs.length > take ? page.at(-1).id : null,
+  });
+});
+
+router.get("/admin/jobs/:jobId/diagnostics", requireAccount, requireAdministrator, jobDiagnostics(() => ({})));
+// <---- Platform Job Inspection END ---->
+
 
 // GET /api/jobs/:jobId/results?status=A,B&q=text
 // Returns every row of the uploaded file (valid, invalid and duplicate) with
