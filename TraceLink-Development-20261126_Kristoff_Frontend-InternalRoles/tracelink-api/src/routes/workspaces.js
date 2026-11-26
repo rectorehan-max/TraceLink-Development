@@ -64,6 +64,39 @@ async function requireWorkspaceOwner(req, res, next) {
   return next();
 }
 
+// <---- Workspace Member Directory START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261126
+router.get("/workspaces/:workspaceId/members", requireAccount, async (req, res) => {
+  const workspaceId = parseUserOrWorkspaceId(req.params.workspaceId);
+  if (!workspaceId) return res.status(400).json({ error: "Invalid workspace ID" });
+
+  const userId = res.locals.account.id;
+  const workspace = await prisma.workspace.findFirst({
+    where: { id: workspaceId, members: { some: { userId, role: { in: ["OWNER", "ADMIN"] } } } },
+    select: {
+      members: {
+        orderBy: [{ user: { fullName: "asc" } }, { userId: "asc" }],
+        select: { userId: true, role: true, user: { select: { fullName: true } } },
+      },
+    },
+  });
+
+  if (!workspace) {
+    const membership = await prisma.workspaceMember.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId } },
+      select: { userId: true },
+    });
+    if (!membership) return res.status(404).json({ error: "Workspace not found" });
+    return res.status(403).json({ error: "Only workspace owners and admins can view the member directory" });
+  }
+
+  const members = workspace.members.map(({ userId, role, user }) => ({ userId, fullName: user.fullName, role }));
+  return res.json({ members });
+});
+// <---- Workspace Member Directory END ---->
+
+
 router.post("/workspaces/:workspaceId/members", requireAccount, requireWorkspaceOwner, async (req, res) => {
   const { userId, role = "MEMBER" } = req.body ?? {};
   if (!Number.isInteger(userId) || userId < 1 || userId > 2147483647 || !managedRoles.includes(role)) {
