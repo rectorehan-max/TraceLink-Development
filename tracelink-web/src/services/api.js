@@ -57,6 +57,10 @@ function buildFilterParams(filters = {}) {
     params.set("status", filters.status);
   }
 
+  if (filters.finding) {
+    params.set("finding", filters.finding);
+  }
+
   if (filters.q) {
     params.set("q", filters.q);
   }
