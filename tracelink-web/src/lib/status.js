@@ -13,6 +13,8 @@ export const STATUS_META = {
   RESTRICTED: { label: "Restricted", tone: "warn" },
   TIMEOUT: { label: "Timed out", tone: "warn" },
   NETWORK_ERROR: { label: "Network error", tone: "warn" },
+  // The API's fallback when a result has no technical status; also a valid override.
+  UNKNOWN: { label: "Unknown result", tone: "warn" },
   TOO_MANY_REDIRECTS: { label: "Redirect loop", tone: "warn" },
   INVALID: { label: "Invalid URL", tone: "neutral" },
   DUPLICATE: { label: "Duplicate", tone: "neutral" },
@@ -32,7 +34,7 @@ export const STATUS_GROUPS = {
   attention: {
     label: "Need attention",
     statuses: STATUS_ORDER.filter((status) => ["error", "warn"].includes(STATUS_META[status].tone)),
-    hint: "These URLs were checked but didn't load normally: broken, errors, restricted, timed out, network errors or redirect loops. The Note column says what happened; open Details to review each one.",
+    hint: "These URLs were checked but didn't load normally: broken, errors, restricted, timed out, network errors, redirect loops or an unknown result. The Note column says what happened; open Details to review each one.",
   },
   unchecked: {
     label: "Not checked",
@@ -66,6 +68,7 @@ export const OVERRIDE_STATUSES = [
   "TOO_MANY_REDIRECTS",
   "TIMEOUT",
   "NETWORK_ERROR",
+  "UNKNOWN",
 ];
 
 export const FINDING_OPTIONS = [

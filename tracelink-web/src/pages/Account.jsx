@@ -116,13 +116,14 @@ function PasswordForm({ onPasswordChanged }) {
       <form className="panel-body form-stack" onSubmit={handleSubmit} noValidate>
         <div className="field">
           <label htmlFor={currentId}>Current password</label>
-          <input id={currentId} type="password" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} />
+          <input id={currentId} type="password" maxLength={128} autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} />
         </div>
         <div className="field">
           <label htmlFor={nextId}>New password</label>
           <input
             id={nextId}
             type="password"
+            maxLength={128}
             autoComplete="new-password"
             aria-describedby={hintId}
             value={next}
@@ -134,7 +135,7 @@ function PasswordForm({ onPasswordChanged }) {
         </div>
         <div className="field">
           <label htmlFor={confirmId}>Confirm new password</label>
-          <input id={confirmId} type="password" autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} />
+          <input id={confirmId} type="password" maxLength={128} autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} />
         </div>
         {error && (
           <p className="field-error" role="alert">

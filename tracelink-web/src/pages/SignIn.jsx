@@ -123,6 +123,7 @@ function SignIn({ notice, onSignedIn }) {
             <input
               id={passwordId}
               type="password"
+              maxLength={128}
               autoComplete={isRegister ? "new-password" : "current-password"}
               value={password}
               aria-describedby={isRegister ? hintId : undefined}

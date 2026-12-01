@@ -36,6 +36,14 @@
   --radius: 10px;
   --radius-sm: 8px;
 
+  /* Motion: short distances and quick settles so moving text stays readable.
+     Everything collapses to instant under prefers-reduced-motion. */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-1: 120ms;
+  --dur-2: 220ms;
+  --dur-3: 380ms;
+
   font-family: var(--font);
   font-size: 15px;
   line-height: 1.6;
@@ -128,12 +136,12 @@ button:disabled {
   border: 0;
 }
 
+/* Reduced motion (for example Windows "Animation effects" turned off) removes
+   movement, not feedback: sliding, scaling, bouncing and looping stop, while
+   short fades and colour changes stay. The per-animation swaps are at the end
+   of App.css, next to the keyframes they replace. */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  html {
+    scroll-behavior: auto;
   }
 }

@@ -27,7 +27,8 @@ import {
   signOut,
   startBatchScan,
 } from "./services/api";
-import { canOpenPage } from "./lib/nav";
+import { PAGE_LABELS, canOpenPage } from "./lib/nav";
+import { clearRoute, navigate, useRoute } from "./lib/route";
 
 import "./App.css";
 
@@ -41,8 +42,11 @@ function App() {
   const [workspacesError, setWorkspacesError] = useState("");
   const [scopeId, setScopeId] = useState(null); // null = personal space
 
-  const [page, setPage] = useState("overview");
-  const [currentJobId, setCurrentJobId] = useState(null);
+  // The screen and open scan live in the address bar (#/results/13), so
+  // refresh, Back/Forward and shared links all work.
+  const route = useRoute();
+  const page = PAGE_LABELS[route.page] ? route.page : "overview";
+  const currentJobId = route.jobId;
   const [isScanning, setIsScanning] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
 
@@ -52,8 +56,8 @@ function App() {
     setAuthNotice(notice);
     setWorkspaces([]);
     setScopeId(null);
-    setCurrentJobId(null);
-    setPage("overview");
+    // The address is kept, so after an expired session the person signs in
+    // and lands back where they were. A deliberate sign-out clears it.
   }, []);
 
   // Any 401 from the API (expired or revoked session) lands here.
@@ -104,6 +108,7 @@ function App() {
     try {
       await signOut();
     } finally {
+      clearRoute();
       resetToSignedOut("You're signed out.");
     }
   }
@@ -114,6 +119,14 @@ function App() {
     setIsScanning(true);
     try {
       const batch = await createBatch(file, workspace?.id ?? null, keyword);
+      // The upload reply counts usable rows. With none, the scan request would
+      // fail with "No eligible URLs", so explain the file instead.
+      if (batch.validCount === 0) {
+        throw new Error(
+          `None of the ${batch.totalUrls} row${batch.totalUrls === 1 ? "" : "s"} in ${batch.fileName} has a usable URL, ` +
+            "so there's nothing to scan. Check that the URL column holds full addresses such as https://example.com, then upload the file again."
+        );
+      }
       let scan;
       try {
         scan = await startBatchScan(batch.batchId);
@@ -134,14 +147,15 @@ function App() {
   }
 
   function goTo(nextPage) {
-    setPage(nextPage);
+    navigate(nextPage);
     setNavOpen(false);
     window.scrollTo({ top: 0 });
   }
 
   function openJob(jobId) {
-    setCurrentJobId(jobId);
-    goTo("results");
+    navigate("results", jobId);
+    setNavOpen(false);
+    window.scrollTo({ top: 0 });
   }
 
   if (authState === "checking") {
@@ -179,7 +193,7 @@ function App() {
             key={currentJobId ?? "none"}
             jobId={currentJobId}
             workspaces={workspaces}
-            onOpenJob={setCurrentJobId}
+            onOpenJob={openJob}
             onNewScan={() => goTo("new-scan")}
           />
         );

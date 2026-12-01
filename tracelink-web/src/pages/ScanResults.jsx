@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import EmptyState from "../components/EmptyState";
+import JobDiagnostics from "../components/JobDiagnostics";
 import JobLookup from "../components/JobLookup";
 import PageHeader from "../components/PageHeader";
 import ResultDrawer from "../components/ResultDrawer";
@@ -44,7 +45,8 @@ function StatButton({ label, value, tone, groupKey, statusFilter, onFilter }) {
       title={value ? (isOn ? "Show all rows" : `Show only these ${value} rows`) : "Nothing to show"}
     >
       <span className="stat-label">{label}</span>
-      <span className={`stat-value${tone && value ? ` text-${tone}` : ""}`}>{value}</span>
+      {/* Keyed so a changed number remounts and plays its one-time glow. */}
+      <span key={value} className={`stat-value${tone && value ? ` text-${tone}` : ""}`}>{value}</span>
       {value > 0 && <span className="stat-action">{isOn ? "Showing these rows" : "View rows"}</span>}
     </button>
   );
@@ -269,12 +271,12 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
         <div className="progress">
           <div className="progress-meta">
             <span>
-              <strong>{checked}</strong> of {toCheck} URLs checked
+              <strong key={checked}>{checked}</strong> of {toCheck} URLs checked
             </span>
             <span>{percent}%</span>
           </div>
           <div
-            className={`progress-track tone-${jobState.tone}`}
+            className={`progress-track tone-${jobState.tone}${isRunning ? " is-running" : ""}`}
             role="progressbar"
             aria-label="URLs checked"
             aria-valuemin={0}
@@ -288,7 +290,7 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
         <div className="stats" role="group" aria-label="Scan summary">
           <div className="stat">
             <span className="stat-label">Rows in file</span>
-            <span className="stat-value">{totalRows}</span>
+            <span key={totalRows} className="stat-value">{totalRows}</span>
           </div>
           <StatButton
             label="Working"
@@ -308,7 +310,7 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
           />
           <div className="stat">
             <span className="stat-label">Pages read</span>
-            <span className="stat-value">{summary.analyzedCount ?? 0}</span>
+            <span key={summary.analyzedCount ?? 0} className="stat-value">{summary.analyzedCount ?? 0}</span>
           </div>
           <StatButton
             label="Not checked"
@@ -346,6 +348,8 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
             </ul>
           </div>
         )}
+
+        {!isRunning && <JobDiagnostics jobId={job.jobId} status={job.status} />}
       </section>
 
       {error && (

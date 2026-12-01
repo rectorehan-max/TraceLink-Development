@@ -8,6 +8,9 @@ import { WORKSPACE_ROLES } from "../lib/status";
 const ACCEPT =
   ".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
+// Matches the API's upload limit (multer fileSize in tracelink-api/src/routes/batches.js).
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+
 function isSupported(file) {
   const name = file.name.toLowerCase();
   return name.endsWith(".csv") || name.endsWith(".xlsx");
@@ -39,6 +42,14 @@ function NewScan({ workspaces, defaultWorkspace, isScanning = false, onStartScan
     if (!isSupported(file)) {
       setSelectedFile(null);
       setError(`${file.name} isn't a CSV or XLSX file. Save the sheet in one of those formats and try again.`);
+      return;
+    }
+
+    if (file.size > MAX_FILE_BYTES) {
+      setSelectedFile(null);
+      setError(
+        `${file.name} is ${formatSize(file.size)}. The limit is 10 MB, so split the sheet into smaller files and scan each one.`
+      );
       return;
     }
 
@@ -92,7 +103,7 @@ function NewScan({ workspaces, defaultWorkspace, isScanning = false, onStartScan
             <div className="panel-head">
               <div>
                 <h2 id="file-heading">File</h2>
-                <p>CSV or XLSX, one URL per row.</p>
+                <p>CSV or XLSX, one URL per row, up to 10 MB.</p>
               </div>
             </div>
             <div className="panel-body">
