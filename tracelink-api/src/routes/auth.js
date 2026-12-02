@@ -5,6 +5,7 @@ const { promisify } = require("node:util");
 const express = require("express");
 const prisma = require("../lib/prisma");
 const { hashToken, readToken, requireAccount } = require("../lib/accountSession");
+const { emailFingerprint, logSecurity } = require("../lib/logger");
 
 const router = express.Router();
 const deriveKey = promisify(scrypt);
@@ -51,9 +52,18 @@ router.post("/auth/register", async (req, res) => {
       data: { fullName, email: credentials.email, passwordHash },
       select: accountFields,
     });
+    logSecurity(req, res, { event_type: "ACCOUNT_REGISTERED", action: "REGISTER", actor_user_id: account.id });
     return res.status(201).json({ account });
   } catch (error) {
     if (error.code !== "P2002") throw error;
+    logSecurity(req, res, {
+      event_type: "ACCOUNT_REGISTER_FAILED",
+      severity: "WARNING",
+      action: "REGISTER",
+      status: "FAILURE",
+      reason: "EMAIL_ALREADY_REGISTERED",
+      metadata: { email_fingerprint: emailFingerprint(credentials.email) },
+    });
     return res.status(409).json({ error: "An account already exists for this email" });
   }
 });
@@ -62,7 +72,12 @@ router.post("/auth/register", async (req, res) => {
 // <---- Account Sessions START ---->
 router.post("/auth/login", async (req, res) => {
   const credentials = parseCredentials(req.body);
-  if (!credentials) return res.status(401).json({ error: "Invalid email or password" });
+  if (!credentials) {
+    logSecurity(req, res, {
+      event_type: "LOGIN_FAILED", severity: "WARNING", action: "LOGIN", status: "FAILURE", reason: "INVALID_INPUT",
+    });
+    return res.status(401).json({ error: "Invalid email or password" });
+  }
 
   const user = await prisma.user.findUnique({
     where: { email: credentials.email },
@@ -70,6 +85,17 @@ router.post("/auth/login", async (req, res) => {
   });
   const valid = await verifyPassword(credentials.password, user?.passwordHash);
   if (!valid || user?.accountStatus !== "ACTIVE") {
+    // The response stays generic; the log keeps the real reason.
+    const reason = !user ? "UNKNOWN_ACCOUNT" : user.accountStatus !== "ACTIVE" ? "ACCOUNT_NOT_ACTIVE" : "WRONG_PASSWORD";
+    logSecurity(req, res, {
+      event_type: "LOGIN_FAILED",
+      severity: "WARNING",
+      action: "LOGIN",
+      status: "FAILURE",
+      reason,
+      actor_user_id: user?.id,
+      metadata: { email_fingerprint: emailFingerprint(credentials.email) },
+    });
     return res.status(401).json({ error: "Invalid email or password" });
   }
 
@@ -85,7 +111,23 @@ router.post("/auth/login", async (req, res) => {
       data: { userId: user.id, tokenHash: hashToken(token), expiresAt },
     });
   });
-  if (!session) return res.status(401).json({ error: "Invalid email or password" });
+  if (!session) {
+    logSecurity(req, res, {
+      event_type: "LOGIN_FAILED",
+      severity: "WARNING",
+      action: "LOGIN",
+      status: "FAILURE",
+      reason: "CREDENTIALS_CHANGED_DURING_LOGIN",
+      actor_user_id: user.id,
+    });
+    return res.status(401).json({ error: "Invalid email or password" });
+  }
+  logSecurity(req, res, {
+    event_type: "LOGIN_SUCCESS",
+    action: "LOGIN",
+    actor_user_id: user.id,
+    metadata: { session_expires_at: expiresAt },
+  });
   res.set("Cache-Control", "no-store");
   return res.json({ token, expiresAt });
 });
@@ -98,7 +140,10 @@ router.post("/auth/logout", async (req, res) => {
   const token = readToken(req);
   if (!token) return res.status(401).json({ error: "Sign-in required" });
 
-  await prisma.accountSession.deleteMany({ where: { tokenHash: hashToken(token) } });
+  const tokenHash = hashToken(token);
+  const session = await prisma.accountSession.findFirst({ where: { tokenHash }, select: { userId: true } });
+  await prisma.accountSession.deleteMany({ where: { tokenHash } });
+  if (session) logSecurity(req, res, { event_type: "LOGOUT", action: "LOGOUT", actor_user_id: session.userId });
   return res.sendStatus(204);
 });
 // <---- Account Sessions END ---->
@@ -131,6 +176,13 @@ router.patch("/auth/me/password", requireAccount, async (req, res) => {
   const userId = res.locals.account.id;
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
   if (!await verifyPassword(currentPassword, user?.passwordHash)) {
+    logSecurity(req, res, {
+      event_type: "PASSWORD_CHANGE_FAILED",
+      severity: "WARNING",
+      action: "CHANGE_PASSWORD",
+      status: "FAILURE",
+      reason: "CURRENT_PASSWORD_INCORRECT",
+    });
     return res.status(401).json({ error: "Current password is incorrect" });
   }
 
@@ -144,7 +196,21 @@ router.patch("/auth/me/password", requireAccount, async (req, res) => {
     await tx.accountSession.deleteMany({ where: { userId } });
     return true;
   });
-  if (!changed) return res.status(409).json({ error: "Account credentials changed. Sign in again." });
+  if (!changed) {
+    logSecurity(req, res, {
+      event_type: "PASSWORD_CHANGE_FAILED",
+      severity: "WARNING",
+      action: "CHANGE_PASSWORD",
+      status: "FAILURE",
+      reason: "CREDENTIALS_CHANGED",
+    });
+    return res.status(409).json({ error: "Account credentials changed. Sign in again." });
+  }
+  logSecurity(req, res, {
+    event_type: "PASSWORD_CHANGED",
+    action: "CHANGE_PASSWORD",
+    metadata: { other_sessions_ended: true },
+  });
   return res.sendStatus(204);
 });
 // <---- Account Profile and Password END ---->

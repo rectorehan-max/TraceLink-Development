@@ -1,12 +1,28 @@
 // Author: Amiel Chavez
 // Created date: 20261122
+// Modified by: Rehan Recto
+// Date: 20261202
 const { randomBytes } = require("node:crypto");
 const express = require("express");
 const prisma = require("../lib/prisma");
 const { hashToken, requireAccount } = require("../lib/accountSession");
+const { firstInWindow, logSecurity, routeOf } = require("../lib/logger");
 
 const router = express.Router();
 const workspaceFields = { id: true, name: true, createdAt: true };
+
+// Records a refused workspace action in the security log.
+function logDenied(req, res, workspaceId, reason) {
+  logSecurity(req, res, {
+    event_type: "ACCESS_DENIED",
+    severity: "WARNING",
+    action: "WORKSPACE_ACCESS",
+    status: "DENIED",
+    reason,
+    workspace_id: workspaceId,
+    metadata: { method: req.method, path: routeOf(req) },
+  });
+}
 
 // <---- Workspace Creation and Listing START ---->
 router.post("/workspaces", requireAccount, async (req, res) => {
@@ -58,6 +74,7 @@ async function requireWorkspaceOwner(req, res, next) {
   });
   if (!membership) return res.status(404).json({ error: "Workspace not found" });
   if (membership.role !== "OWNER") {
+    logDenied(req, res, workspaceId, "NOT_WORKSPACE_OWNER");
     return res.status(403).json({ error: "Only the workspace owner can manage membership" });
   }
   res.locals.workspaceId = workspaceId;
@@ -88,6 +105,7 @@ router.get("/workspaces/:workspaceId/members", requireAccount, async (req, res) 
       select: { userId: true },
     });
     if (!membership) return res.status(404).json({ error: "Workspace not found" });
+    logDenied(req, res, workspaceId, "NOT_OWNER_OR_ADMIN");
     return res.status(403).json({ error: "Only workspace owners and admins can view the member directory" });
   }
 
@@ -113,6 +131,7 @@ router.post("/workspaces/:workspaceId/members", requireAccount, requireWorkspace
     const member = await prisma.workspaceMember.create({
       data: { workspaceId: res.locals.workspaceId, userId, role },
     });
+    logSecurity(req, res, { event_type: "MEMBER_ADDED", action: "ADD_MEMBER", metadata: { member_user_id: userId, role } });
     return res.status(201).json({ member });
   } catch (error) {
     if (error.code !== "P2002") throw error;
@@ -137,12 +156,14 @@ router.patch("/workspaces/:workspaceId/members/:userId", requireAccount, require
   const where = res.locals.memberFilter;
   const { count } = await prisma.workspaceMember.updateMany({ where, data: { role } });
   if (!count) return res.status(404).json({ error: "Manageable member not found" });
+  logSecurity(req, res, { event_type: "MEMBER_ROLE_CHANGED", action: "CHANGE_MEMBER_ROLE", metadata: { member_user_id: where.userId, new_role: role } });
   return res.json({ member: { workspaceId: where.workspaceId, userId: where.userId, role } });
 });
 
-router.delete("/workspaces/:workspaceId/members/:userId", requireAccount, requireWorkspaceOwner, requireManageableMember, async (_req, res) => {
+router.delete("/workspaces/:workspaceId/members/:userId", requireAccount, requireWorkspaceOwner, requireManageableMember, async (req, res) => {
   const { count } = await prisma.workspaceMember.deleteMany({ where: res.locals.memberFilter });
   if (!count) return res.status(404).json({ error: "Manageable member not found" });
+  logSecurity(req, res, { event_type: "MEMBER_REMOVED", action: "REMOVE_MEMBER", metadata: { member_user_id: res.locals.memberFilter.userId } });
   return res.sendStatus(204);
 });
 // <---- Workspace Membership Management END ---->
@@ -162,6 +183,7 @@ async function requireAssignableResult(req, res, next) {
   });
   if (!member) return res.status(404).json({ error: "Workspace not found" });
   if (!["OWNER", "ADMIN"].includes(member.role)) {
+    logDenied(req, res, workspaceId, "NOT_OWNER_OR_ADMIN");
     return res.status(403).json({ error: "Only workspace owners and admins can manage review assignments" });
   }
 
@@ -256,6 +278,7 @@ router.post("/workspaces/:workspaceId/invitations", requireAccount, requireWorks
     data: { workspaceId, inviteeId, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + inviteLifetimeMs) },
     select: { id: true, workspaceId: true, inviteeId: true, expiresAt: true },
   });
+  logSecurity(req, res, { event_type: "INVITATION_CREATED", action: "CREATE_INVITATION", metadata: { invitation_id: invitation.id, invitee_user_id: inviteeId } });
   return res.status(201).json({ invitation, token });
 });
 
@@ -268,6 +291,7 @@ router.delete("/workspaces/:workspaceId/invitations/:inviteId", requireAccount, 
     data: { revokedAt: new Date() },
   });
   if (!count) return res.status(404).json({ error: "Pending invitation not found" });
+  logSecurity(req, res, { event_type: "INVITATION_REVOKED", action: "REVOKE_INVITATION", metadata: { invitation_id: id } });
   return res.sendStatus(204);
 });
 
@@ -301,7 +325,24 @@ router.post("/workspace-invitations/accept", requireAccount, async (req, res) =>
     if (error.code !== "P2002") throw error;
     return res.status(409).json({ error: "Account is already a workspace member" });
   }
-  if (!member) return res.status(404).json({ error: "Active invitation not found" });
+  if (!member) {
+    if (firstInWindow(`invite:${inviteeId}`)) {
+      logSecurity(req, res, {
+        event_type: "INVITATION_REJECTED",
+        severity: "WARNING",
+        action: "ACCEPT_INVITATION",
+        status: "FAILURE",
+        reason: "INVALID_OR_EXPIRED_INVITATION",
+      });
+    }
+    return res.status(404).json({ error: "Active invitation not found" });
+  }
+  logSecurity(req, res, {
+    event_type: "INVITATION_ACCEPTED",
+    action: "ACCEPT_INVITATION",
+    workspace_id: member.workspaceId,
+    metadata: { role: member.role },
+  });
   return res.status(201).json({ member });
 });
 // <---- Workspace Invitations END ---->
