@@ -1,5 +1,8 @@
 // Author: Amiel Chavez
 // Created date: 20261122
+
+// Modified by: Rehan Recto
+// date: 20261202
 const { evaluateMock } = require("./mockEvaluator");
 
 // <---- Mock Evaluation Pipeline START ---->
@@ -10,7 +13,7 @@ const allowed = {
   spamSignals: ["PRESENT", "ABSENT"],
 };
 
-async function evaluateEligiblePage(page, targetKeyword) {
+async function evaluateEligiblePage(page, targetKeyword, report = {}) {
   if (page?.analysisStatus !== "COMPLETED" || typeof targetKeyword !== "string" || !targetKeyword.trim()) {
     return null;
   }
@@ -31,8 +34,9 @@ async function evaluateEligiblePage(page, targetKeyword) {
       fields[field] = value.trim();
     }
     return { ...identity, ...fields, evaluationStatus: "COMPLETED" };
-  } catch {
-    return { ...identity, evaluationStatus: "FAILED" };
+    } catch (error) {
+      report.error = error; // lets the caller log why the evaluation failed
+      return { ...identity, evaluationStatus: "FAILED" };
   }
 }
 // <---- Mock Evaluation Pipeline END ---->

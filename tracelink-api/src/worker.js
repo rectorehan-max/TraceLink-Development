@@ -8,6 +8,7 @@ const { findCachedOutcome, isHtml } = require("./lib/scanCache");
 const os = require("node:os");
 const { createHash } = require("node:crypto");
 const { firstInWindow, logEvent } = require("./lib/logger");
+const prisma = require("./lib/prisma");
 
 const connection = new IORedis(process.env.REDIS_URL, {
   maxRetriesPerRequest: null,
@@ -194,6 +195,37 @@ function logProcessing(job, fields) {
     metadata: { ...fields.metadata, correlation_id: correlationId },
   });
 }
+
+// Writes one ai_operation_events document for an evaluation that was attempted.
+// It runs after the result is saved, because the scan result and page analysis
+// IDs only exist from that point on.
+async function logAiOperation(job, evaluation, report, latencyMs, cacheHit) {
+  const { jobId, urlId, correlationId } = job.data;
+  let saved = null;
+  try {
+    saved = await prisma.pageAnalysis.findFirst({
+      where: { scanResult: { scanJobId: jobId, urlId } },
+      select: { id: true, scanResultId: true },
+    });
+  } catch (error) {
+    console.error("Could not look up IDs for the AI log:", error.message);
+  }
+
+  const failed = evaluation.evaluationStatus !== "COMPLETED";
+  logEvent("ai_operation_events", {
+    scan_result_id: saved?.scanResultId,
+    page_analysis_id: saved?.id,
+    provider: evaluation.provider,
+    model: evaluation.model,
+    request_status: evaluation.evaluationStatus,
+    latency_ms: latencyMs,
+    retry_count: 0,
+    error_type: failed ? report.error?.name ?? "EvaluationError" : undefined,
+    error_message: failed ? report.error?.message ?? "The evaluator did not return a usable result." : undefined,
+    correlation_id: correlationId,
+    metadata: { scan_job_id: jobId, url_id: urlId, from_cache: cacheHit },
+  });
+}
 // <---- Processing Event Logging END ---->
 
 const worker = new Worker(
@@ -224,11 +256,15 @@ const worker = new Worker(
     }
 
     // <---- AI Evaluation Persistence START ---->
-    const evaluation = await evaluateEligiblePage(outcome.pageAnalysis?.create, targetKeyword);
+    const evaluationReport = {};
+    const evaluationStartedAt = Date.now();
+    const evaluation = await evaluateEligiblePage(outcome.pageAnalysis?.create, targetKeyword, evaluationReport);
+    const evaluationLatencyMs = Date.now() - evaluationStartedAt;
     if (evaluation) outcome.pageAnalysis.create.aiEvaluation = { create: evaluation };
     // <---- AI Evaluation Persistence END ---->
 
     await recordScanOutcome(jobId, urlId, outcome);
+    if (evaluation) await logAiOperation(job, evaluation, evaluationReport, evaluationLatencyMs, Boolean(cached));
 
     if (outcome.pageAnalysis?.create?.analysisStatus === "FAILED") {
       logProcessing(job, {
