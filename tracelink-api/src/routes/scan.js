@@ -5,6 +5,7 @@ const { failQueueSubmission } = require("../lib/scanOutcomes");
 const { requireAccount, requireInternalRole } = require("../lib/accountSession");
 const { getJobRows, parseFilters } = require("../lib/jobRows");
 const { buildCsv, buildXlsx } = require("../lib/buildExport");
+const { logEvent } = require("../lib/logger");
 
 const router = express.Router();
 
@@ -74,18 +75,50 @@ function describeSubmission(job) {
 }
 
 async function submitScan(job, batch, res) {
+  const correlationId = res.locals.correlationId;
   try {
     await scanQueue.addBulk(
       batch.urls.map((url) => ({
         name: "validate-url",
         opts: { attempts: 3, backoff: { type: "transient-url" } },
-        data: { jobId: job.id, urlId: url.id, url: url.normalizedUrl, targetKeyword: batch.targetKeyword },
+        data: { jobId: job.id, urlId: url.id, url: url.normalizedUrl, targetKeyword: batch.targetKeyword, correlationId },
       }))
     );
-  } catch {
+  } catch (error) {
     await failQueueSubmission(job.id);
+    logEvent("processing_events", {
+      event_type: "SCAN_JOB_QUEUE_FAILED",
+      scan_job_id: job.id,
+      status: "FAILED",
+      failure_type: "QUEUE_SUBMISSION_FAILED",
+      failure_message: error?.message,
+      metadata: { total_urls: batch.urls.length, correlation_id: correlationId },
+    });
+    logEvent("system_events", {
+      event_type: "SERVICE_ERROR",
+      severity: "ERROR",
+      source_service: "api",
+      action: "PROCESS_URL_BATCH",
+      status: "FAILURE",
+      correlation_id: correlationId,
+      actor_user_id: res.locals.account?.id,
+      scan_job_id: job.id,
+      message: `Could not submit the scan to the queue: ${error?.message ?? "unknown error"}`,
+    });
     return res.status(503).json({ error: "Could not submit the scan to the queue", jobId: job.id });
   }
+  logEvent("processing_events", {
+    event_type: job.retryOfJobId ? "SCAN_JOB_RETRY_QUEUED" : "SCAN_JOB_QUEUED",
+    scan_job_id: job.id,
+    status: "QUEUED",
+    metadata: {
+      total_urls: batch.urls.length,
+      batch_id: batch.id,
+      retry_of_job_id: job.retryOfJobId ?? undefined,
+      correlation_id: correlationId,
+      has_target_keyword: Boolean(batch.targetKeyword),
+    },
+  });
   return res.status(202).json(describeSubmission(job));
 }
 
@@ -396,6 +429,17 @@ router.get("/jobs/:jobId/export", requireAccount, requireAccessibleJob, async (r
     return res.end();
   } catch (err) {
     console.error("Export failed:", err);
+    logEvent("system_events", {
+      event_type: "SERVICE_ERROR",
+      severity: "ERROR",
+      source_service: "api",
+      action: "EXPORT_SCAN_REPORT",
+      status: "FAILURE",
+      correlation_id: res.locals.correlationId,
+      actor_user_id: res.locals.account?.id,
+      scan_job_id: Number.isInteger(jobId) ? jobId : undefined,
+      message: `Export failed: ${err?.message ?? "unknown error"}`,
+    });
     if (!res.headersSent) {
       return res.status(500).json({ error: "Export generation failed" });
     }

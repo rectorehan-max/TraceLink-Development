@@ -1,6 +1,9 @@
 // Author: Amiel Chavez
 // Created date: 20261122
+// Modified by: Rehan Recto
+// Date: 20261202
 const prisma = require("./prisma");
+const { logEvent } = require("./logger");
 
 // <---- Scan Outcome Tracking START ---->
 const workerFailure = "WORKER_TASK_FAILED";
@@ -11,13 +14,13 @@ async function withProcessingJob(jobId, apply) {
       where: { id: jobId },
       select: { urlBatchId: true },
     });
-    if (!existing) return;
+    if (!existing) return null;
 
     // Job creation also updates this row first. Serialize updates for scans of the same batch.
     await tx.$queryRaw`SELECT url_batch_id FROM url_batch WHERE url_batch_id = ${existing.urlBatchId} FOR UPDATE`;
     const job = await tx.scanJob.findUnique({ where: { id: jobId } });
-    if (job?.scanStatus !== "PROCESSING") return;
-    await apply(tx, job);
+    if (job?.scanStatus !== "PROCESSING") return null;
+    return apply(tx, job);
   });
 }
 
@@ -33,7 +36,7 @@ async function finishJob(tx, job, status, counts = {}) {
 }
 
 async function recordScanOutcome(jobId, urlId, data) {
-  await withProcessingJob(jobId, async (tx, job) => {
+  const finished = await withProcessingJob(jobId, async (tx, job) => {
     const existing = await tx.scanResult.findFirst({
       where: { scanJobId: jobId, urlId, checkedAt: { not: null } },
       select: { id: true },
@@ -50,12 +53,38 @@ async function recordScanOutcome(jobId, urlId, data) {
       _count: { _all: true },
     });
     const processedCount = groups.reduce((total, group) => total + group._count._all, 0);
-    if (processedCount < job.totalUrls) return;
+    if (processedCount < job.totalUrls) return null;
 
     const successCount = groups.find((group) => group.technicalStatus === "OPERATIONAL")?._count._all ?? 0;
     const status = groups.some((group) => group.technicalStatus === workerFailure) ? "FAILED" : "COMPLETED";
     await finishJob(tx, job, status, { processedCount, successCount, failedCount: processedCount - successCount });
+    return {
+      status,
+      totalUrls: job.totalUrls,
+      processedCount,
+      successCount,
+      failedCount: processedCount - successCount,
+      durationMs: job.startedAt ? Date.now() - new Date(job.startedAt).getTime() : null,
+    };
   });
+
+  // Written after the transaction has committed, so the log never reports a
+  // job as finished when the database change was rolled back.
+  if (finished) {
+    logEvent("processing_events", {
+      event_type: finished.status === "COMPLETED" ? "SCAN_JOB_COMPLETED" : "SCAN_JOB_FAILED",
+      scan_job_id: jobId,
+      status: finished.status,
+      duration_ms: finished.durationMs,
+      metadata: {
+        total_urls: finished.totalUrls,
+        processed: finished.processedCount,
+        succeeded: finished.successCount,
+        failed: finished.failedCount,
+      },
+    });
+  }
+  return finished;
 }
 
 async function recordTerminalTaskFailure(job) {

@@ -5,6 +5,9 @@ const { recordScanOutcome, recordTerminalTaskFailure } = require("./lib/scanOutc
 const { analyzeHtml } = require("./lib/analyzePage");
 const { evaluateEligiblePage } = require("./lib/evaluatePage");
 const { findCachedOutcome, isHtml } = require("./lib/scanCache");
+const os = require("node:os");
+const { createHash } = require("node:crypto");
+const { firstInWindow, logEvent } = require("./lib/logger");
 
 const connection = new IORedis(process.env.REDIS_URL, {
   maxRetriesPerRequest: null,
@@ -13,6 +16,7 @@ const connection = new IORedis(process.env.REDIS_URL, {
 const TIMEOUT_MS = 10000; // 10 seconds
 const MAX_REDIRECTS = 10;
 const MAX_HTML_BYTES = 2 * 1024 * 1024; // read at most 2 MB of a page
+const WORKER_ID = `${os.hostname()}:${process.pid}`;
 
 // Turns an HTTP status code into the rubric categories we care about.
 function classifyStatus(status) {
@@ -172,14 +176,50 @@ function isRetryableOutcome(outcome) {
 }
 // <---- Transient URL Retry Policy END ---->
 
+// <---- Processing Event Logging START ---->
+// Modified by: Rehan Recto
+// Modified date: 20261202
+// Events go to the processing_events collection. The URL is logged as a
+// fingerprint, never as the raw address.
+const urlFingerprint = (url) => createHash("sha256").update(String(url)).digest("hex");
+
+function logProcessing(job, fields) {
+  const { jobId, urlId, url, correlationId } = job.data;
+  logEvent("processing_events", {
+    scan_job_id: jobId,
+    url_id: urlId,
+    url_fingerprint: urlFingerprint(url),
+    worker_id: WORKER_ID,
+    ...fields,
+    metadata: { ...fields.metadata, correlation_id: correlationId },
+  });
+}
+// <---- Processing Event Logging END ---->
 
 const worker = new Worker(
   "url-scan",
   async (job) => {
     const { jobId, urlId, url, targetKeyword } = job.data;
-    const outcome = (await findCachedOutcome(jobId, url)) ?? (await fetchScanOutcome(url));
+    const startedAt = Date.now();
+    const cached = await findCachedOutcome(jobId, url);
+    const outcome = cached ?? (await fetchScanOutcome(url));
+    const details = {
+      technical_status: outcome.technicalStatus,
+      http_status: outcome.httpStatusCode,
+      redirect_count: outcome.redirectCount,
+      response_time_ms: outcome.responseTimeMs,
+    };
     // Let BullMQ delay intermediate attempts. Persist the final HTTP or network outcome.
     if (isRetryableOutcome(outcome) && job.attemptsMade + 1 < (job.opts.attempts || 1)) {
+      logProcessing(job, {
+        event_type: "URL_CHECK_RETRY",
+        status: "RETRYING",
+        duration_ms: Date.now() - startedAt,
+        retry_count: job.attemptsMade + 1,
+        failure_type: outcome.failureType ?? `HTTP_${outcome.httpStatusCode}`,
+        failure_message: outcome.failureDetail,
+        metadata: { ...details, max_attempts: job.opts.attempts || 1 },
+      });
       throw new TransientUrlError("Temporary URL check failure");
     }
 
@@ -189,6 +229,25 @@ const worker = new Worker(
     // <---- AI Evaluation Persistence END ---->
 
     await recordScanOutcome(jobId, urlId, outcome);
+
+    if (outcome.pageAnalysis?.create?.analysisStatus === "FAILED") {
+      logProcessing(job, {
+        event_type: "PAGE_ANALYSIS_FAILED",
+        status: "FAILED",
+        failure_type: "PAGE_ANALYSIS_FAILED",
+        failure_message: "The page was retrieved but its structure could not be analyzed.",
+        metadata: details,
+      });
+    }
+    logProcessing(job, {
+      event_type: cached ? "CACHE_HIT" : "URL_CHECKED",
+      status: "COMPLETED",
+      duration_ms: Date.now() - startedAt,
+      retry_count: job.attemptsMade,
+      failure_type: outcome.failureType,
+      failure_message: outcome.failureDetail,
+      metadata: details,
+    });
   },
   {
     connection,
@@ -204,9 +263,42 @@ worker.on("completed", (job) => console.log(`✅ Job ${job.id} done`));
 worker.on("failed", (job, err) => {
   if (err instanceof TransientUrlError) return;
   console.error(`Worker task ${job?.id ?? "unknown"} failed:`, err.message);
+  if (job?.data?.jobId) {
+    logProcessing(job, {
+      event_type: "URL_CHECK_FAILED",
+      status: "FAILED",
+      retry_count: job.attemptsMade,
+      failure_type: "WORKER_TASK_FAILED",
+      failure_message: err.message,
+    });
+  }
   recordTerminalTaskFailure(job).catch(() => {
     console.error(`Could not record failure for worker task ${job?.id ?? "unknown"}`);
   });
 });
 
+// Connection problems (for example Redis being unreachable) arrive here. Keep
+// the console message, and write at most one system event a minute.
+worker.on("error", (err) => {
+  console.error("Worker error:", err.message);
+  if (firstInWindow("worker-error")) {
+    logEvent("system_events", {
+      event_type: "SERVICE_ERROR",
+      severity: "ERROR",
+      source_service: "worker",
+      action: "RUN_WORKER",
+      status: "FAILURE",
+      message: err.message,
+    });
+  }
+});
+
 console.log("Worker Service listening for jobs...");
+logEvent("system_events", {
+  event_type: "SERVICE_STARTED",
+  severity: "INFO",
+  source_service: "worker",
+  action: "START",
+  status: "SUCCESS",
+  message: `Worker ${WORKER_ID} listening for jobs`,
+});
