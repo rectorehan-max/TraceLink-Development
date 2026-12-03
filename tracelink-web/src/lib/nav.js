@@ -12,6 +12,7 @@ import {
   Upload,
   Users,
   ScrollText,
+  Hourglass,
 } from "lucide-react";
 
 // Sidebar structure, in the order of the work: run scans, review results,
@@ -26,6 +27,7 @@ export const NAV_GROUPS = [
       { id: "history", label: "Scan history", icon: History },
       { id: "results", label: "Scan results", icon: ListChecks },
       { id: "reports", label: "Reports", icon: FileText },
+      { id: "fresh-links", label: "Fresh links", icon: Hourglass },
     ],
   },
   {

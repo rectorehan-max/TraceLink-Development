@@ -4,11 +4,11 @@ const IORedis = require("ioredis");
 const { recordScanOutcome, recordTerminalTaskFailure } = require("./lib/scanOutcomes");
 const { analyzeHtml } = require("./lib/analyzePage");
 const { evaluateEligiblePage } = require("./lib/evaluatePage");
-const { findCachedOutcome, isHtml } = require("./lib/scanCache");
 const os = require("node:os");
 const { createHash } = require("node:crypto");
 const { firstInWindow, logEvent } = require("./lib/logger");
 const prisma = require("./lib/prisma");
+const { loadCachedOutcome, isHtml } = require("./lib/scanCache");
 
 const connection = new IORedis(process.env.REDIS_URL, {
   maxRetriesPerRequest: null,
@@ -233,7 +233,10 @@ const worker = new Worker(
   async (job) => {
     const { jobId, urlId, url, targetKeyword } = job.data;
     const startedAt = Date.now();
-    const cached = await findCachedOutcome(jobId, url);
+    // A fresh cache record saves the fetch and page analysis. The AI step only
+    // runs when there is no usable stored evaluation (see scanCache.js).
+    const cachedHit = await loadCachedOutcome(jobId, url, targetKeyword);
+    const cached = cachedHit?.outcome ?? null;
     const outcome = cached ?? (await fetchScanOutcome(url));
     const details = {
       technical_status: outcome.technicalStatus,
@@ -258,7 +261,10 @@ const worker = new Worker(
     // <---- AI Evaluation Persistence START ---->
     const evaluationReport = {};
     const evaluationStartedAt = Date.now();
-    const evaluation = await evaluateEligiblePage(outcome.pageAnalysis?.create, targetKeyword, evaluationReport);
+    const needsEvaluation = !cached || cachedHit.needsEvaluation;
+    const evaluation = needsEvaluation
+      ? await evaluateEligiblePage(outcome.pageAnalysis?.create, targetKeyword, evaluationReport)
+      : null;
     const evaluationLatencyMs = Date.now() - evaluationStartedAt;
     if (evaluation) outcome.pageAnalysis.create.aiEvaluation = { create: evaluation };
     // <---- AI Evaluation Persistence END ---->

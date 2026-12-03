@@ -10,6 +10,7 @@ const operationsRoutes = require("./routes/operations");
 const { requestContext } = require("./lib/requestContext");
 const { logEvent } = require("./lib/logger");
 const logsRoutes = require("./routes/logs");
+const cacheRoutes = require("./routes/cache");
 
 const app = express();
 app.use(cors());
@@ -22,6 +23,7 @@ app.use("/api", workspaceRoutes);
 app.use("/api", supportRoutes);
 app.use("/api", operationsRoutes);
 app.use("/api", logsRoutes);
+app.use("/api", cacheRoutes);
 
 app.get("/health", (req, res) => res.json({ status: "ok"}));
 

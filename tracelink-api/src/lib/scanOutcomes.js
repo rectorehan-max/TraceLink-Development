@@ -4,6 +4,7 @@
 // Date: 20261202
 const prisma = require("./prisma");
 const { logEvent } = require("./logger");
+const { refreshCacheRecord } = require("./scanCache");
 
 // <---- Scan Outcome Tracking START ---->
 const workerFailure = "WORKER_TASK_FAILED";
@@ -41,10 +42,13 @@ async function recordScanOutcome(jobId, urlId, data) {
       where: { scanJobId: jobId, urlId, checkedAt: { not: null } },
       select: { id: true },
     });
+
     if (!existing) {
-      await tx.scanResult.create({
+      const saved = await tx.scanResult.create({
         data: { ...data, scanJobId: jobId, urlId, checkedAt: new Date() },
       });
+      // Keeps the link's cache record in step with its latest real check.
+      await refreshCacheRecord(tx, job.urlBatchId, urlId, saved);
     }
 
     const groups = await tx.scanResult.groupBy({

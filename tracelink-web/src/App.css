@@ -3387,3 +3387,61 @@ p.job-diagnostics {
     gap: 2px;
   }
 }
+
+/* ================= Fresh links ================= */
+/* Modified by: Rehan Recto / Date: 20261203 */
+
+.fresh-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.fresh-notice {
+  margin-bottom: 16px;
+}
+
+.fresh-check {
+  width: 1%;
+  padding-right: 0;
+}
+
+.fresh-url {
+  display: block;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 13.5px var(--mono);
+  color: var(--text-2);
+}
+
+.fresh-title {
+  display: block;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.fresh-until {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.fresh-eval {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 700px) {
+  .fresh-tabs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

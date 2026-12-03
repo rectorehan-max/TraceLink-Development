@@ -18,6 +18,7 @@ import Logs from "./pages/Logs";
 import Account from "./pages/Account";
 import Reports from "./pages/Reports";
 import Analytics from "./pages/Analytics";
+import FreshLinks from "./pages/FreshLinks";
 
 import {
   createBatch,
@@ -233,6 +234,14 @@ function App() {
         return <Analytics />;
       case "logs":
         return <Logs />;
+      case "fresh-links":
+        return (
+          <FreshLinks
+            key={activeWorkspace?.id ?? "personal"}
+            activeWorkspace={activeWorkspace}
+            onOpenJob={openJob}
+          />
+        );
       default:
         return (
           <Overview

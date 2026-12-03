@@ -332,3 +332,19 @@ export async function downloadJobExport(jobId, format, filters = {}) {
   link.remove();
   URL.revokeObjectURL(url);
 }
+
+// ---- Fresh links (cache) -----------------------------------------------------
+// Personal scope unless a workspaceId is given. state: "fresh" | "stale" | "all".
+
+export function listFreshLinks({ workspaceId = null, state = "fresh", q = "", cursor = null, limit = 25 } = {}) {
+  const params = new URLSearchParams({ state, limit: String(limit) });
+  if (workspaceId) params.set("workspaceId", String(workspaceId));
+  if (q) params.set("q", q);
+  if (cursor) params.set("cursor", String(cursor));
+  return request(`/cache?${params}`);
+}
+
+// Marks fresh links stale so the next scan checks them, their structure and the AI evaluation again.
+export function markLinksStale(recordIds) {
+  return request("/cache/stale", { method: "POST", body: { recordIds } });
+}

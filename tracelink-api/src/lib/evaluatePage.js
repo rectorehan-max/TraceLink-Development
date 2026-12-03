@@ -13,12 +13,19 @@ const allowed = {
   spamSignals: ["PRESENT", "ABSENT"],
 };
 
-async function evaluateEligiblePage(page, targetKeyword, report = {}) {
-  if (page?.analysisStatus !== "COMPLETED" || typeof targetKeyword !== "string" || !targetKeyword.trim()) {
-    return null;
-  }
+// Who produces evaluations. A stored evaluation is only reused while these match.
+const EVALUATOR = { provider: "mock", model: "deterministic-v1" };
 
-  const identity = { targetKeyword, provider: "mock", model: "deterministic-v1" };
+// Only an analyzed page with a target keyword is sent to the evaluator.
+function isEvaluable(page, targetKeyword) {
+  return page?.analysisStatus === "COMPLETED" && typeof targetKeyword === "string" && targetKeyword.trim() !== "";
+}
+
+async function evaluateEligiblePage(page, targetKeyword, report = {}) {
+  if (!isEvaluable(page, targetKeyword)) return null;
+
+  const identity = { targetKeyword, ...EVALUATOR };
+
   try {
     const output = await evaluateMock(page, targetKeyword);
     const fields = {};
@@ -41,4 +48,4 @@ async function evaluateEligiblePage(page, targetKeyword, report = {}) {
 }
 // <---- Mock Evaluation Pipeline END ---->
 
-module.exports = { evaluateEligiblePage };
+module.exports = { EVALUATOR, evaluateEligiblePage, isEvaluable };

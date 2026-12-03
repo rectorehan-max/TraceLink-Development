@@ -1,7 +1,8 @@
 const express = require("express");
 const prisma = require("../lib/prisma");
 const { scanQueue } = require("../queue/queue");
-const { failQueueSubmission } = require("../lib/scanOutcomes");
+const { failQueueSubmission, recordScanOutcome } = require("../lib/scanOutcomes");
+const { findReusable, fingerprintOf } = require("../lib/scanCache");
 const { requireAccount, requireInternalRole } = require("../lib/accountSession");
 const { getJobRows, parseFilters } = require("../lib/jobRows");
 const { buildCsv, buildXlsx } = require("../lib/buildExport");
@@ -74,17 +75,59 @@ function describeSubmission(job) {
   };
 }
 
+// Fresh links in this scope are saved straight from the cache, with no worker
+// task. Anything that cannot be saved here (a stale link, a new keyword that
+// needs the AI step, or any error) stays in `pending` for the queue.
+async function reuseFreshResults(job, batch, correlationId) {
+  let plan;
+  try {
+    plan = await findReusable(batch);
+  } catch (error) {
+    console.error("Could not look up fresh results:", error.message);
+    return { pending: batch.urls, reusedCount: 0 };
+  }
+
+  const pending = [...plan.pending];
+  let reusedCount = 0;
+  for (const { url, outcome } of plan.reusable) {
+    try {
+      await recordScanOutcome(job.id, url.id, outcome);
+      reusedCount += 1;
+      logEvent("processing_events", {
+        event_type: "CACHE_HIT",
+        scan_job_id: job.id,
+        url_id: url.id,
+        url_fingerprint: fingerprintOf(url.normalizedUrl),
+        worker_id: "api",
+        status: "COMPLETED",
+        metadata: { source: "submit", technical_status: outcome.technicalStatus, correlation_id: correlationId },
+      });
+    } catch (error) {
+      console.error(`Could not reuse the fresh result for URL ${url.id}:`, error.message);
+      pending.push(url);
+    }
+  }
+  return { pending, reusedCount };
+}
+
 async function submitScan(job, batch, res) {
   const correlationId = res.locals.correlationId;
+  // Retries always check the pages again.
+  const { pending, reusedCount } = job.retryOfJobId
+    ? { pending: batch.urls, reusedCount: 0 }
+    : await reuseFreshResults(job, batch, correlationId);
   try {
-    await scanQueue.addBulk(
-      batch.urls.map((url) => ({
-        name: "validate-url",
-        opts: { attempts: 3, backoff: { type: "transient-url" } },
-        data: { jobId: job.id, urlId: url.id, url: url.normalizedUrl, targetKeyword: batch.targetKeyword, correlationId },
-      }))
-    );
+    if (pending.length) {
+      await scanQueue.addBulk(
+        pending.map((url) => ({
+          name: "validate-url",
+          opts: { attempts: 3, backoff: { type: "transient-url" } },
+          data: { jobId: job.id, urlId: url.id, url: url.normalizedUrl, targetKeyword: batch.targetKeyword, correlationId },
+        }))
+      );
+    }
   } catch (error) {
+
     await failQueueSubmission(job.id);
     logEvent("processing_events", {
       event_type: "SCAN_JOB_QUEUE_FAILED",
