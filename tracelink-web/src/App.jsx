@@ -14,6 +14,7 @@ import Support from "./pages/Support";
 import SupportQueue from "./pages/SupportQueue";
 import Health from "./pages/Health";
 import AdminJobs from "./pages/AdminJobs";
+import Logs from "./pages/Logs";
 import Account from "./pages/Account";
 import Reports from "./pages/Reports";
 import Analytics from "./pages/Analytics";
@@ -230,6 +231,8 @@ function App() {
         return <Reports onNewScan={() => goTo("new-scan")} onOpenJob={openJob} />;
       case "analytics":
         return <Analytics />;
+      case "logs":
+        return <Logs />;
       default:
         return (
           <Overview

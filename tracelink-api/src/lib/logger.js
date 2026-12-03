@@ -264,11 +264,21 @@ function useTestDb(db) {
   testDb = db;
 }
 
+// <---- Log Reading START ---->
+// Modified by: Rehan Recto
+// Modified date: 20261203
+// Used by the Logs screen's API (routes/logs.js).
+const LOG_COLLECTIONS = Object.keys(SCHEMAS);
+// <---- Log Reading END ---->
+
 module.exports = {
+  LOG_COLLECTIONS,
   buildEvent,
   closeLogger,
   emailFingerprint,
   firstInWindow,
+  getDb,
+  loggingEnabled,
   logEvent,
   logSecurity,
   routeOf,

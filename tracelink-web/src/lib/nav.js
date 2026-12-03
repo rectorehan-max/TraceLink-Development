@@ -11,6 +11,7 @@ import {
   ServerCog,
   Upload,
   Users,
+  ScrollText,
 } from "lucide-react";
 
 // Sidebar structure, in the order of the work: run scans, review results,
@@ -49,6 +50,8 @@ export const NAV_GROUPS = [
       { id: "support-queue", label: "Support queue", icon: Activity, roles: ["SUPPORT"] },
       { id: "admin-jobs", label: "Job inspection", icon: SearchCode, roles: ["ADMIN"] },
       { id: "health", label: "System health", icon: ServerCog, roles: ["SUPPORT", "ADMIN", "OPERATOR"] },
+      // requireInternalRole("ADMIN", "OPERATOR") on /logs; security events are ADMIN only.
+      { id: "logs", label: "System logs", icon: ScrollText, roles: ["ADMIN", "OPERATOR"] },
     ],
   },
   {

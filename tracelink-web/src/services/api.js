@@ -280,6 +280,22 @@ export function getAdminJobDiagnostics(jobId) {
   return request(`/admin/jobs/${jobId}/diagnostics`);
 }
 
+// ---- System logs (internal ADMIN and OPERATOR roles, read-only) ---------------
+// Both calls answer { configured, connected } so the screen can explain a
+// missing or unreachable MongoDB instead of failing.
+
+export function getLogSummary() {
+  return request("/logs/summary");
+}
+
+// Newest first. Returns { events, nextBefore }; pass nextBefore back as `before` for older events.
+export function listLogs(collection, { before = "", limit = 25, ...filters } = {}) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, String(value));
+  if (before) params.set("before", before);
+  return request(`/logs/${collection}?${params}`);
+}
+
 // 200 = healthy, 503 = degraded (both carry a report); 403 = not internal support.
 export function getHealth() {
   return request("/operations/health", { okStatuses: [503] });
