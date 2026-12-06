@@ -1,0 +1,36 @@
+Test #1 11/25/26 Conducted by Kurt Biñas (NBAcraftG)
+Notes comparing the current working system to the activity diagram
+
+Initial Checks:
+- Web App is working
+- Web App is Responsive
+- There are no interfaces thus far for the other actors
+- No guardrails for the creation of account besides that passwords should contain atleast 12 characters.
+- No real-time analytics to date
+
+For UC-1 (Manage Account)
+- No Interface for the other actors besided SEO specialist to test as of now
+- No archiving and delete up to now
+- No forget password so far
+- No 2FA or MFA as yet
+
+For UC-2 (Manage Batch Scans)
+- No AI evaluation yet (due to testing ai models)
+- Almost complete (No AI evaluation yet)
+
+For UC-3 (Monitor Scan Jobs)
+- All process inside the activity diagram are followed and working
+
+For UC-4 (Inspect Scan Jobs)
+- No interface for the System Administrator to test currently
+
+For UC-5 (Review Scan Results and Reports)
+- Almost complete (No AI evaluation yet)
+- No Interface for the Workspace Manager, System Administator to test as of now
+
+For UC-6 (Manage Workspaces)
+- No Interface for the Workspace Manager, System Administator to test as of now
+
+For UC-7 (Monitor and Manage System Operations)
+- No Interface for System Administrator, Platform Operator and IT Support Staff to test currently
+ 

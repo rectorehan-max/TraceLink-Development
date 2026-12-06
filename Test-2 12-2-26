@@ -1,0 +1,60 @@
+Test 2 12/2/26 Conducted by Kurt Biñas
+
+Initial Checks and Other things noted:
+- Website looks very bland
+- Website looks very vibecoded (although it is), could entice hackers and script kiddies to break it.
+- Should create a more efficient way of setting up the web app
+- There are still no guardrails on the sign up page
+- Someone should bo vulnerability research on this web app then create a playbook to prevent malicious intent without compromising speed and accessibility
+- Someone should take note of which algorithm we used for this program then note also its Big O notation
+- There are no system logs as of now.
+- Certain actors have functions that shouldn't be possible based on the UCD
+- Workspaces for Workspace Owner should have more functionality, since they are overseeing the workspaces
+- "Assigned to me" tab is currently useless
+- There could be a chat room for communication purposes
+- Platform Operator ans System admin should have an IAM (Identity and Access Management) Role (Just-in-time Privilege Access for PO, Direct Admin Access for SysAdmin)
+- There is still no complete edit account, delete account and archive account options (In compliance to Data Privacy Act of 2012)
+- (Possible Revision/Clarification) Platform operators should handle the frontend side of the web app, while the System Administrator handles the backend
+- Analytics should be incorporated asap (major function for Internal Actors and Workspace Owner)
+- Terms and Conditions and Privacy Policy should be added for compliance purposes
+- Since there is also a patented "TraceLink" name that is a privatized network for life sciences and healthcare supply chain. We could possibly change the name of the project before actual deployment to avoid legal repercussions.
+- Organization of Workspaces needs to be addressed.
+
+Comparing Web App to UCFD and AD (Since UC Full Desc should be 1-is-to-1 with
+UC-1 Manage Account
+- No Password Reset
+- No Edit, Archive, Delete Options
+- No assigned account to send reset password links and authentication codes
+- No NoSQL yet for recording of relevant account/security events.
+
+UC-2 Manage Batch URLs
+- No AI evaluation incorporated in the system currently
+
+UC-3 Monitor Scan Jobs
+- "Clicks Refresh while the job is still running." could cause errors (up for revision)
+- Not sure yet how the "Preserves recorded processing errors for affected URLs while allowing the rest of the batch to continue." works.
+
+UC-4 Inspect Scan Jobs
+- No caching records yet
+- There is no function for checking authorized refresh/retry request for eligibility and queue/worker availability
+- There is no way currently to record the inspection/action
+
+UC-5 Review Scan Results and Reports
+- As mentioned, there is no ai evaluation currently
+- There is no option for requesting a refresh for a stale result
+- Queueing an authorized stale-result refresh is not possible currently
+
+UC-6 Manage Workspace
+- Besides the Members and their roles, there is no way to edit the actual workspace
+- There is also no option to delete, archive workspace
+- No guardrails regarding the Naming Conventions of Workspaces
+- No other details besides the name are included in the creation of workspaces
+- No notification system yet 
+- Need to see the records inside the db regarding workspace state
+
+UC-7 Monitor and Manage System Operations
+- As mentioned earlier, ticketing system does not reflect on the Support Staff Side
+- Cannot see the info of users yet only inside the db, no IAM role
+- No interface in where to see logs that need to be checked
+- Incomplete functionalities for this use case
+- No record for traceability is seen on the Internal Actor's side
