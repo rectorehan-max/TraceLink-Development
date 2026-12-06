@@ -27,7 +27,7 @@ export const DEMO_ACTORS = [
     email: "system.admin@demo.tracelink.test",
     kind: "Internal",
     scope: "Platform user and access administration, logs, security events and data integrity.",
-    note: "Uses the ADMIN role: Job inspection (read-only) and System health. Admin retry, account management and logs aren't built in the backend yet.",
+    note: "Uses the ADMIN role, which opens System health. Administrator screens (UC-04 job inspection, accounts, logs) aren't built in the backend yet.",
   },
   {
     key: "support",

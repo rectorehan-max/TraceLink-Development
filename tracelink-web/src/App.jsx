@@ -13,7 +13,6 @@ import Workspace from "./pages/Workspace";
 import Support from "./pages/Support";
 import SupportQueue from "./pages/SupportQueue";
 import Health from "./pages/Health";
-import AdminJobs from "./pages/AdminJobs";
 import Account from "./pages/Account";
 import Reports from "./pages/Reports";
 import Analytics from "./pages/Analytics";
@@ -202,8 +201,6 @@ function App() {
         return <SupportQueue account={account} />;
       case "health":
         return <Health />;
-      case "admin-jobs":
-        return <AdminJobs />;
       case "account":
         return (
           <Account

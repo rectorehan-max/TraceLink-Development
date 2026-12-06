@@ -7,7 +7,6 @@ import {
   LayoutDashboard,
   LifeBuoy,
   ListChecks,
-  SearchCode,
   ServerCog,
   Upload,
   Users,
@@ -44,10 +43,8 @@ export const NAV_GROUPS = [
     internal: true,
     items: [
       // Mirrors the API: requireSupport on /support/queue routes and
-      // requireInternalRole("SUPPORT", "ADMIN", "OPERATOR") on /operations/health,
-      // requireInternalRole("ADMIN") on /admin/jobs (UC-04 Inspect Scan Jobs).
+      // requireInternalRole("SUPPORT", "ADMIN", "OPERATOR") on /operations/health.
       { id: "support-queue", label: "Support queue", icon: Activity, roles: ["SUPPORT"] },
-      { id: "admin-jobs", label: "Job inspection", icon: SearchCode, roles: ["ADMIN"] },
       { id: "health", label: "System health", icon: ServerCog, roles: ["SUPPORT", "ADMIN", "OPERATOR"] },
     ],
   },

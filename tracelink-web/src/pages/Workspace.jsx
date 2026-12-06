@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 
 import { Check, Copy, Plus, Users } from "lucide-react";
 
@@ -10,7 +10,6 @@ import {
   addWorkspaceMember,
   createInvitation,
   createWorkspace,
-  listWorkspaceMembers,
   removeWorkspaceMember,
   revokeInvitation,
   updateWorkspaceMember,
@@ -26,7 +25,6 @@ function parseAccountId(value) {
 
 function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWorkspace, onRefresh }) {
   const ownedWorkspaces = workspaces.filter((workspace) => workspace.role === "OWNER");
-  const managedWorkspaces = workspaces.filter((workspace) => ["OWNER", "ADMIN"].includes(workspace.role));
 
   return (
     <div className="page">
@@ -49,7 +47,7 @@ function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWo
             onRefresh={onRefresh}
           />
           <InvitationPanel ownedWorkspaces={ownedWorkspaces} accountId={account.id} />
-          <MemberRoster managedWorkspaces={managedWorkspaces} accountId={account.id} />
+          <MemberManager ownedWorkspaces={ownedWorkspaces} accountId={account.id} />
         </div>
 
         <aside className="split-side">
@@ -68,7 +66,7 @@ function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWo
               </div>
               <div>
                 <dt>Admin</dt>
-                <dd>Uploads, opens and exports the workspace's scans. Views the member list and assigns results for review.</dd>
+                <dd>Uploads, opens and exports the workspace's scans.</dd>
               </div>
               <div>
                 <dt>Member</dt>
@@ -201,100 +199,65 @@ function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefre
   );
 }
 
-// Member directory for owners and admins (GET /workspaces/:id/members).
-// Owners can also add members, change roles and remove members; admins only
-// view the roster. Members can't read the directory, so they see a note.
-function MemberRoster({ managedWorkspaces, accountId }) {
+function MemberManager({ ownedWorkspaces, accountId }) {
   const workspaceFieldId = useId();
   const accountFieldId = useId();
   const roleFieldId = useId();
 
   const [workspaceId, setWorkspaceId] = useState("");
-  const [roster, setRoster] = useState({ key: null, members: null, error: null });
-  const [reload, setReload] = useState(0);
-  const [addId, setAddId] = useState("");
-  const [addRole, setAddRole] = useState("MEMBER");
+  const [memberId, setMemberId] = useState("");
+  const [role, setRole] = useState("MEMBER");
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [busy, setBusy] = useState("");
-  const [confirmRemove, setConfirmRemove] = useState(null);
   const [message, setMessage] = useState(null);
 
-  const selected =
-    managedWorkspaces.find((workspace) => workspace.id === Number(workspaceId)) ?? managedWorkspaces[0] ?? null;
-  const selectedId = selected?.id ?? null;
-  const isOwner = selected?.role === "OWNER";
-  const rosterKey = selectedId ? `${selectedId}:${reload}` : null;
+  const selectedId = Number(workspaceId) || ownedWorkspaces[0]?.id;
+  const selected = ownedWorkspaces.find((workspace) => workspace.id === selectedId);
 
-  useEffect(() => {
-    if (!selectedId) return undefined;
-    let cancelled = false;
-    listWorkspaceMembers(selectedId)
-      .then((members) => {
-        if (!cancelled) setRoster({ key: rosterKey, members, error: null });
-      })
-      .catch((err) => {
-        if (!cancelled) setRoster({ key: rosterKey, members: null, error: err });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedId, rosterKey]);
-
-  if (!selected) {
+  if (ownedWorkspaces.length === 0) {
     return (
       <section className="panel" aria-labelledby="members-heading">
         <div className="panel-head">
           <div>
             <h2 id="members-heading">Members</h2>
-            <p>Workspace owners and admins can see who is in a workspace. Only the owner can add, change or remove members.</p>
+            <p>Only a workspace's owner can add, change or remove members.</p>
           </div>
         </div>
       </section>
     );
   }
 
-  const loading = roster.key !== rosterKey;
-  const members = loading ? null : roster.members;
-  const nameOf = (userId) => members?.find((member) => member.userId === userId)?.fullName ?? `Account ${userId}`;
-
-  async function run(action, targetId, role) {
+  async function run(action) {
+    const targetId = parseAccountId(memberId);
+    if (!targetId) {
+      setMessage({ tone: "error", text: "Enter the member's account ID, a whole number such as 12." });
+      return;
+    }
     if (targetId === accountId) {
       setMessage({ tone: "error", text: "That's your own account. The owner's membership can't be changed." });
       return;
     }
-    setBusy(`${action}:${targetId}`);
+
+    setBusy(action);
     setMessage(null);
     try {
       if (action === "add") {
         await addWorkspaceMember(selected.id, targetId, role);
-        setAddId("");
         setMessage({ tone: "ok", text: `Added account ${targetId} to ${selected.name} as ${WORKSPACE_ROLES[role]}.` });
       } else if (action === "update") {
         await updateWorkspaceMember(selected.id, targetId, role);
-        setMessage({ tone: "ok", text: `${nameOf(targetId)} is now ${WORKSPACE_ROLES[role]} in ${selected.name}.` });
+        setMessage({ tone: "ok", text: `Account ${targetId} is now ${WORKSPACE_ROLES[role]} in ${selected.name}.` });
       } else {
         await removeWorkspaceMember(selected.id, targetId);
-        setMessage({
-          tone: "ok",
-          text: `Removed ${nameOf(targetId)} from ${selected.name}. They can no longer open its scans or assignments.`,
-        });
+        setMessage({ tone: "ok", text: `Removed account ${targetId} from ${selected.name}. They can no longer open its scans.` });
       }
-      setReload((count) => count + 1);
+      setMemberId("");
     } catch (err) {
       setMessage({ tone: "error", text: err.message });
     } finally {
       setBusy("");
-      setConfirmRemove(null);
+      setConfirmRemove(false);
     }
-  }
-
-  function handleAdd(event) {
-    event.preventDefault();
-    const targetId = parseAccountId(addId);
-    if (!targetId) {
-      setMessage({ tone: "error", text: "Enter the new member's account ID, a whole number such as 12." });
-      return;
-    }
-    run("add", targetId, addRole);
   }
 
   return (
@@ -302,155 +265,81 @@ function MemberRoster({ managedWorkspaces, accountId }) {
       <div className="panel-head">
         <div>
           <h2 id="members-heading">Members</h2>
-          <p>
-            {isOwner
-              ? "Everyone in this workspace. You can change roles or remove members."
-              : "Everyone in this workspace. Only the owner can add, change or remove members."}
-          </p>
+          <p>Add teammates by their account ID. They can find it on this page.</p>
         </div>
-        {managedWorkspaces.length > 1 && (
-          <div className="field roster-workspace">
-            <label htmlFor={workspaceFieldId}>Workspace</label>
-            <select
-              id={workspaceFieldId}
-              value={selected.id}
-              onChange={(event) => {
-                setWorkspaceId(event.target.value);
-                setMessage(null);
-                setConfirmRemove(null);
-              }}
-            >
-              {managedWorkspaces.map((workspace) => (
-                <option key={workspace.id} value={workspace.id}>
-                  {workspace.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
       </div>
 
-      {roster.error && !loading ? (
-        <p className="banner banner-error member-message" role="alert">
-          The member list couldn't be loaded. {roster.error.message}
-        </p>
-      ) : !members ? (
-        <p className="panel-body muted" role="status">
-          Loading members…
-        </p>
-      ) : (
-        <div className="table-scroll table-flush">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">Account ID</th>
-                <th scope="col">Role</th>
-                {isOwner && (
-                  <th scope="col">
-                    <span className="sr-only">Actions</span>
-                  </th>
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {members.map((member) => {
-                const self = member.userId === accountId;
-                const rowBusy = busy === `remove:${member.userId}`;
-                return (
-                  <tr key={member.userId}>
-                    <td>
-                      <strong>{member.fullName}</strong>
-                      {self && <span className="muted"> (you)</span>}
-                    </td>
-                    <td className="roster-id">{member.userId}</td>
-                    <td>
-                      {isOwner && member.role !== "OWNER" ? (
-                        <select
-                          className="role-select"
-                          aria-label={`Role for ${member.fullName}`}
-                          value={member.role}
-                          disabled={Boolean(busy)}
-                          onChange={(event) => run("update", member.userId, event.target.value)}
-                        >
-                          <option value="MEMBER">Member</option>
-                          <option value="ADMIN">Admin</option>
-                        </select>
-                      ) : (
-                        <span className={`pill role-${member.role.toLowerCase()}`}>
-                          {WORKSPACE_ROLES[member.role] ?? member.role}
-                        </span>
-                      )}
-                    </td>
-                    {isOwner && (
-                      <td className="col-action">
-                        {member.role === "OWNER" ? null : confirmRemove === member.userId ? (
-                          <span className="roster-confirm">
-                            <button
-                              type="button"
-                              className="button button-danger button-small"
-                              disabled={Boolean(busy)}
-                              onClick={() => run("remove", member.userId)}
-                            >
-                              {rowBusy ? "Removing…" : "Remove"}
-                            </button>
-                            <button type="button" className="button button-ghost button-small" onClick={() => setConfirmRemove(null)}>
-                              Cancel
-                            </button>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            className="button button-ghost button-danger-text button-small"
-                            disabled={Boolean(busy)}
-                            onClick={() => setConfirmRemove(member.userId)}
-                            aria-label={`Remove ${member.fullName}`}
-                          >
-                            Remove
-                          </button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+      <form className="member-form" onSubmit={(event) => event.preventDefault()} noValidate>
+        <div className="field">
+          <label htmlFor={workspaceFieldId}>Workspace</label>
+          <select id={workspaceFieldId} value={selected?.id ?? ""} onChange={(event) => setWorkspaceId(event.target.value)}>
+            {ownedWorkspaces.map((workspace) => (
+              <option key={workspace.id} value={workspace.id}>
+                {workspace.name}
+              </option>
+            ))}
+          </select>
         </div>
-      )}
+        <div className="field">
+          <label htmlFor={accountFieldId}>Account ID</label>
+          <input
+            id={accountFieldId}
+            type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            placeholder="e.g. 12"
+            value={memberId}
+            onChange={(event) => {
+              setMemberId(event.target.value.replace(/\D/g, ""));
+              setConfirmRemove(false);
+            }}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor={roleFieldId}>Role</label>
+          <select id={roleFieldId} value={role} onChange={(event) => setRole(event.target.value)}>
+            <option value="MEMBER">Member</option>
+            <option value="ADMIN">Admin</option>
+          </select>
+        </div>
 
-      {isOwner && (
-        <form className="inline-form roster-add" onSubmit={handleAdd} noValidate>
-          <div className="field">
-            <label htmlFor={accountFieldId}>Add by account ID</label>
-            <input
-              id={accountFieldId}
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              placeholder="e.g. 12"
-              value={addId}
-              onChange={(event) => setAddId(event.target.value.replace(/\D/g, ""))}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor={roleFieldId}>Role</label>
-            <select id={roleFieldId} value={addRole} onChange={(event) => setAddRole(event.target.value)}>
-              <option value="MEMBER">Member</option>
-              <option value="ADMIN">Admin</option>
-            </select>
-          </div>
-          <button type="submit" className="button button-primary" disabled={Boolean(busy)}>
-            {busy.startsWith("add:") ? "Adding…" : "Add member"}
+        <div className="member-actions">
+          <button type="button" className="button button-primary" disabled={Boolean(busy)} onClick={() => run("add")}>
+            {busy === "add" ? "Adding…" : "Add member"}
           </button>
-        </form>
-      )}
+          <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => run("update")}>
+            {busy === "update" ? "Saving…" : "Change role"}
+          </button>
+          {confirmRemove ? (
+            <>
+              <button type="button" className="button button-danger" disabled={Boolean(busy)} onClick={() => run("remove")}>
+                {busy === "remove" ? "Removing…" : `Remove account ${memberId || "?"}`}
+              </button>
+              <button type="button" className="button button-ghost" onClick={() => setConfirmRemove(false)}>
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="button button-ghost button-danger-text"
+              disabled={Boolean(busy)}
+              onClick={() => setConfirmRemove(true)}
+            >
+              Remove member
+            </button>
+          )}
+        </div>
+      </form>
 
       {message && (
         <p className={`banner banner-${message.tone} member-message`} role={message.tone === "error" ? "alert" : "status"}>
           {message.text}
         </p>
       )}
+      <p className="panel-note member-note">
+        A member list isn't available from the API yet, so changes are made by account ID.
+      </p>
     </section>
   );
 }

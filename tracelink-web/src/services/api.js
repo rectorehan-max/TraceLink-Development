@@ -107,6 +107,15 @@ export async function register({ fullName, email, password }) {
   return signIn(email, password);
 }
 
+  if (filters.finding) {
+    params.set("finding", filters.finding);
+  }
+
+export async function register({ fullName, email, password }) {
+  await request("/auth/register", { method: "POST", body: { fullName, email, password } });
+  return signIn(email, password);
+}
+
 export async function getCurrentAccount() {
   const data = await request("/auth/me");
   return data.account;
@@ -130,12 +139,6 @@ export async function listWorkspaces() {
 export async function createWorkspace(name) {
   const data = await request("/workspaces", { method: "POST", body: { name } });
   return data.workspace;
-}
-
-// Owners and admins only; members get 403. Each entry: { userId, fullName, role }.
-export async function listWorkspaceMembers(workspaceId) {
-  const data = await request(`/workspaces/${workspaceId}/members`);
-  return data.members;
 }
 
 export function addWorkspaceMember(workspaceId, userId, role) {
@@ -263,21 +266,6 @@ export function assignTicket(ticketId, assigneeId) {
 
 export function resolveTicket(ticketId, resolution) {
   return request(`/support/queue/${ticketId}/resolution`, { method: "PATCH", body: { resolution } });
-}
-
-// ---- Administrator job inspection (internal ADMIN role, read-only) ---------
-
-// Newest first. Returns { jobs, nextBeforeId }; pass nextBeforeId back for the next page.
-export function listAdminJobs({ jobId = "", status = "", beforeId = null } = {}) {
-  const params = new URLSearchParams({ limit: "20" });
-  if (jobId) params.set("jobId", String(jobId));
-  if (status) params.set("status", status);
-  if (beforeId) params.set("beforeId", String(beforeId));
-  return request(`/admin/jobs?${params}`);
-}
-
-export function getAdminJobDiagnostics(jobId) {
-  return request(`/admin/jobs/${jobId}/diagnostics`);
 }
 
 // 200 = healthy, 503 = degraded (both carry a report); 403 = not internal support.

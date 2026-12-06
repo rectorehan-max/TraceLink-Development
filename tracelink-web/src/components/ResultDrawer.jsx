@@ -4,8 +4,8 @@ import { CircleAlert, ExternalLink, LoaderCircle, X } from "lucide-react";
 
 import EmptyState from "./EmptyState";
 import StatusBadge from "./StatusBadge";
-import { assignResult, getResult, listWorkspaceMembers, submitReview, unassignResult } from "../services/api";
-import { EVALUATION_VALUES, OVERRIDE_STATUSES, WORKSPACE_ROLES, statusMeta } from "../lib/status";
+import { assignResult, getResult, submitReview, unassignResult } from "../services/api";
+import { EVALUATION_VALUES, OVERRIDE_STATUSES, statusMeta } from "../lib/status";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const formatDate = (value) => (value ? dateTime.format(new Date(value)) : "—");
@@ -375,56 +375,34 @@ function ReviewSection({ resultId, reviews, onSaved }) {
   );
 }
 
-// Owners and admins pick a reviewer by name from the workspace's member
-// directory; the selected userId goes to the existing assignment endpoint.
 function AssignSection({ resultId, workspaces }) {
   const managed = workspaces.filter((workspace) => ["OWNER", "ADMIN"].includes(workspace.role));
   const workspaceFieldId = useId();
   const assigneeFieldId = useId();
   const [workspaceId, setWorkspaceId] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
-  const [roster, setRoster] = useState({ workspaceId: null, members: null, error: "" });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
 
+  if (managed.length === 0) return null;
   // Workspaces may arrive after the drawer opens, so fall back to the first
   // one instead of trusting the initial state.
   const selectedId = managed.some((workspace) => workspace.id === Number(workspaceId))
     ? Number(workspaceId)
-    : managed[0]?.id ?? null;
-
-  useEffect(() => {
-    if (!selectedId) return undefined;
-    let cancelled = false;
-    listWorkspaceMembers(selectedId)
-      .then((members) => {
-        if (!cancelled) setRoster({ workspaceId: selectedId, members, error: "" });
-      })
-      .catch((err) => {
-        if (!cancelled) setRoster({ workspaceId: selectedId, members: null, error: err.message });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedId]);
-
-  if (!selectedId) return null;
-
-  const members = roster.workspaceId === selectedId ? roster.members : null;
-  const rosterError = roster.workspaceId === selectedId ? roster.error : "";
-  const chosen = members?.find((member) => member.userId === Number(assigneeId));
+    : managed[0].id;
 
   async function run(action) {
-    if (action === "assign" && !chosen) {
-      setMessage({ tone: "error", text: "Choose a reviewer from the list." });
+    const id = Number(assigneeId);
+    if (action === "assign" && !(Number.isInteger(id) && id > 0)) {
+      setMessage({ tone: "error", text: "Enter the reviewer's account ID." });
       return;
     }
     setBusy(true);
     setMessage(null);
     try {
       if (action === "assign") {
-        await assignResult(selectedId, resultId, chosen.userId);
-        setMessage({ tone: "ok", text: `Assigned to ${chosen.fullName}. It appears in their "Assigned to me" list.` });
+        await assignResult(selectedId, resultId, id);
+        setMessage({ tone: "ok", text: `Assigned to account ${id}. It appears in their "Assigned to me" list.` });
       } else {
         await unassignResult(selectedId, resultId);
         setMessage({ tone: "ok", text: "Assignment removed." });
@@ -449,15 +427,7 @@ function AssignSection({ resultId, workspaces }) {
       <div className="assign-grid">
         <div className="field">
           <label htmlFor={workspaceFieldId}>Workspace</label>
-          <select
-            id={workspaceFieldId}
-            value={selectedId}
-            onChange={(event) => {
-              setWorkspaceId(event.target.value);
-              setAssigneeId("");
-              setMessage(null);
-            }}
-          >
+          <select id={workspaceFieldId} value={selectedId} onChange={(event) => setWorkspaceId(event.target.value)}>
             {managed.map((workspace) => (
               <option key={workspace.id} value={workspace.id}>
                 {workspace.name}
@@ -466,29 +436,19 @@ function AssignSection({ resultId, workspaces }) {
           </select>
         </div>
         <div className="field">
-          <label htmlFor={assigneeFieldId}>Reviewer</label>
-          <select
+          <label htmlFor={assigneeFieldId}>Reviewer account ID</label>
+          <input
             id={assigneeFieldId}
-            value={chosen ? String(chosen.userId) : ""}
-            disabled={!members}
-            onChange={(event) => setAssigneeId(event.target.value)}
-          >
-            <option value="">{members ? "Choose a member" : rosterError ? "Members unavailable" : "Loading members…"}</option>
-            {(members ?? []).map((member) => (
-              <option key={member.userId} value={member.userId}>
-                {member.fullName} ({WORKSPACE_ROLES[member.role] ?? member.role}, account {member.userId})
-              </option>
-            ))}
-          </select>
+            type="text"
+            inputMode="numeric"
+            placeholder="e.g. 12"
+            value={assigneeId}
+            onChange={(event) => setAssigneeId(event.target.value.replace(/\D/g, ""))}
+          />
         </div>
       </div>
-      {rosterError && (
-        <p className="field-error" role="alert">
-          The member list couldn't be loaded. {rosterError}
-        </p>
-      )}
       <div className="button-row">
-        <button type="button" className="button button-secondary" disabled={busy || !chosen} onClick={() => run("assign")}>
+        <button type="button" className="button button-secondary" disabled={busy} onClick={() => run("assign")}>
           Assign
         </button>
         <button type="button" className="button button-ghost" disabled={busy} onClick={() => run("unassign")}>
