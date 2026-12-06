@@ -53,6 +53,22 @@ model User {
   batches UrlBatch[]
   scanJobs ScanJob[]
 
+  sessions AccountSession[]
+
+  createdWorkspaces Workspace[]
+  workspaceMemberships WorkspaceMember[]
+
+  manualReviews ManualReview[]
+
+  reviewAssignments ReviewAssignment[] @relation("ReviewAssignee")
+  assignedReviews ReviewAssignment[] @relation("ReviewAssigner")
+
+  internalRole    InternalRole    @default(USER) @map("internal_role")
+  supportRequests SupportTicket[] @relation("SupportRequester")
+  assignedTickets SupportTicket[] @relation("SupportAssignee")
+
+  workspaceInvites WorkspaceInvite[]
+
   @@map("user")
 }
 
@@ -74,6 +90,11 @@ model UrlBatch {
   urls       Url[]
   scanJobs   ScanJob[]
 
+  targetKeyword String?    @map("target_keyword") @db.VarChar(250)
+  workspaceId Int?       @map("workspace_id")
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId])
   @@index([uploadedByUserId])
   @@map("url_batch")
 }
@@ -120,6 +141,10 @@ model ScanJob {
   results     ScanResult[]
 
   @@index([urlBatchId])
+  retryOfJobId Int?     @unique @map("retry_of_job_id")
+  retryOfJob   ScanJob? @relation("ScanJobRetry", fields: [retryOfJobId], references: [id], onDelete: SetNull)
+  retryJob     ScanJob? @relation("ScanJobRetry")
+
   @@map("scan_job")
 }
 
@@ -136,6 +161,7 @@ model ScanResult {
   responseTimeMs  Int?      @map("response_time_ms")
   contentType     String?   @map("content_type") @db.VarChar(120)
   checkedAt       DateTime? @map("checked_at")
+  cacheHit        Boolean   @default(false) @map("cache_hit")
 
   job ScanJob @relation(fields: [scanJobId], references: [id], onDelete: Cascade)
   url Url     @relation(fields: [urlId], references: [id], onDelete: Cascade)
@@ -144,6 +170,7 @@ model ScanResult {
 
   @@index([scanJobId])
   @@index([urlId])
+  @@index([urlId, checkedAt])
   @@map("scan_result")
 }
 
