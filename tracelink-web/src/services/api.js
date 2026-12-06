@@ -107,16 +107,12 @@ export async function register({ fullName, email, password }) {
   return signIn(email, password);
 }
 
-export async function getCurrentAccount() {
-  const data = await request("/auth/me");
-  return data.account;
-}
+  if (filters.finding) {
+    params.set("finding", filters.finding);
+  }
 
-export async function signOut() {
-  try {
-    if (session) await request("/auth/logout", { method: "POST" });
-  } finally {
-    storeSession(null);
+  if (filters.q) {
+    params.set("q", filters.q);
   }
 }
 

@@ -1,10 +1,8 @@
 require("dotenv").config();
 const { Worker } = require("bullmq");
 const IORedis = require("ioredis");
-const { recordScanOutcome, recordTerminalTaskFailure } = require("./lib/scanOutcomes");
+const prisma = require("./lib/prisma");
 const { analyzeHtml } = require("./lib/analyzePage");
-const { evaluateEligiblePage } = require("./lib/evaluatePage");
-const { findCachedOutcome, isHtml } = require("./lib/scanCache");
 
 const connection = new IORedis(process.env.REDIS_URL, {
   maxRetriesPerRequest: null,
@@ -24,7 +22,10 @@ function classifyStatus(status) {
   return "UNKNOWN";
 }
 
-
+// Only these content types are treated as retrievable webpages.
+function isHtml(contentType) {
+  return /text\/html|application\/xhtml\+xml/i.test(contentType || "");
+}
 
 // Reads a response body as text, stopping once `maxBytes` have been read.
 async function readBodyLimited(response, maxBytes) {
@@ -176,19 +177,40 @@ function isRetryableOutcome(outcome) {
 const worker = new Worker(
   "url-scan",
   async (job) => {
-    const { jobId, urlId, url, targetKeyword } = job.data;
-    const outcome = (await findCachedOutcome(jobId, url)) ?? (await fetchScanOutcome(url));
-    // Let BullMQ delay intermediate attempts. Persist the final HTTP or network outcome.
-    if (isRetryableOutcome(outcome) && job.attemptsMade + 1 < (job.opts.attempts || 1)) {
-      throw new TransientUrlError("Temporary URL check failure");
+    const { jobId, urlId, url } = job.data;
+    console.log(`Checking: ${url}`);
+
+    const result = await checkUrl(url);
+
+    // Page analysis exists only for pages that were actually retrieved.
+    let pageAnalysis;
+    if (result.html !== null && result.html !== undefined) {
+      try {
+        pageAnalysis = { create: analyzeHtml(result.html) };
+      } catch (err) {
+        console.error(`Page analysis failed for ${url}:`, err.message);
+        pageAnalysis = { create: { analysisStatus: "FAILED" } };
+      }
     }
 
-    // <---- AI Evaluation Persistence START ---->
-    const evaluation = await evaluateEligiblePage(outcome.pageAnalysis?.create, targetKeyword);
-    if (evaluation) outcome.pageAnalysis.create.aiEvaluation = { create: evaluation };
-    // <---- AI Evaluation Persistence END ---->
+    await prisma.scanResult.create({
+      data: {
+        scanJobId: jobId,
+        urlId,
+        technicalStatus: result.statusLabel,
+        httpStatusCode: result.httpStatus,
+        finalUrl: result.finalUrl,
+        redirectCount: result.redirectCount,
+        failureType: result.errorType,
+        failureDetail: result.errorDetail,
+        responseTimeMs: result.responseTimeMs,
+        contentType: result.contentType,
+        checkedAt: new Date(),
+        ...(pageAnalysis ? { pageAnalysis } : {}),
+      },
+    });
 
-    await recordScanOutcome(jobId, urlId, outcome);
+    await maybeCompleteJob(jobId);
   },
   {
     connection,
