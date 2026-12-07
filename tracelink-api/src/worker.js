@@ -132,47 +132,37 @@ async function checkUrl(url) {
   }
 }
 
-// <---- Fresh Scan Outcome START ---->
-// Modified by: Amiel Chavez
-// Modified date: 20261122
-async function fetchScanOutcome(url) {
-  console.log(`Checking: ${url}`);
-  const result = await checkUrl(url);
-  let pageAnalysis;
-  if (result.html !== null && result.html !== undefined) {
-    try {
-      pageAnalysis = { create: analyzeHtml(result.html) };
-    } catch (err) {
-      console.error(`Page analysis failed for ${url}:`, err.message);
-      pageAnalysis = { create: { analysisStatus: "FAILED" } };
-    }
+// Checks whether every URL in a job now has a result, and if so,
+// marks the job COMPLETED. This is what flips the status your
+// dashboard will show.
+async function maybeCompleteJob(jobId) {
+  const job = await prisma.scanJob.findUnique({ where: { id: jobId } });
+  const completedCount = await prisma.scanResult.count({
+    where: { scanJobId: jobId, checkedAt: { not: null } },
+  });
+
+  if (completedCount >= job.totalUrls && job.scanStatus !== "COMPLETED") {
+    // Fill in the summary counts once, at completion, instead of
+    // incrementing them per URL (avoids write contention between workers).
+    const successCount = await prisma.scanResult.count({
+      where: { scanJobId: jobId, technicalStatus: "OPERATIONAL" },
+    });
+    await prisma.scanJob.update({
+      where: { id: jobId },
+      data: {
+        scanStatus: "COMPLETED",
+        completedAt: new Date(),
+        processedCount: completedCount,
+        successCount,
+        failedCount: completedCount - successCount,
+      },
+    });
+    await prisma.urlBatch.update({
+      where: { id: job.urlBatchId },
+      data: { batchStatus: "COMPLETED" },
+    });
   }
-  return {
-    technicalStatus: result.statusLabel,
-    httpStatusCode: result.httpStatus,
-    finalUrl: result.finalUrl,
-    redirectCount: result.redirectCount,
-    failureType: result.errorType,
-    failureDetail: result.errorDetail,
-    responseTimeMs: result.responseTimeMs,
-    contentType: result.contentType,
-    ...(pageAnalysis ? { pageAnalysis } : {}),
-  };
 }
-// <---- Fresh Scan Outcome END ---->
-
-// <---- Transient URL Retry Policy START ---->
-// Modified by: Amiel Chavez
-// Modified date: 20261122
-const retryableHttpStatuses = new Set([429, 502, 503, 504]);
-const retryableFailures = new Set(["TIMEOUT", "NETWORK_ERROR"]);
-class TransientUrlError extends Error {}
-
-function isRetryableOutcome(outcome) {
-  return retryableHttpStatuses.has(outcome.httpStatusCode) || retryableFailures.has(outcome.failureType);
-}
-// <---- Transient URL Retry Policy END ---->
-
 
 const worker = new Worker(
   "url-scan",
@@ -212,23 +202,10 @@ const worker = new Worker(
 
     await maybeCompleteJob(jobId);
   },
-  {
-    connection,
-    concurrency: 5,
-    settings: {
-      backoffStrategy: (attemptsMade, type, error) =>
-        type === "transient-url" && error instanceof TransientUrlError ? 500 * 2 ** (attemptsMade - 1) : -1,
-    },
-  }
+  { connection, concurrency: 5 }
 );
 
 worker.on("completed", (job) => console.log(`✅ Job ${job.id} done`));
-worker.on("failed", (job, err) => {
-  if (err instanceof TransientUrlError) return;
-  console.error(`Worker task ${job?.id ?? "unknown"} failed:`, err.message);
-  recordTerminalTaskFailure(job).catch(() => {
-    console.error(`Could not record failure for worker task ${job?.id ?? "unknown"}`);
-  });
-});
+worker.on("failed", (job, err) => console.error(`❌ Job ${job.id} failed:`, err.message));
 
 console.log("Worker Service listening for jobs...");

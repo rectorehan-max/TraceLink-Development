@@ -1,121 +1,100 @@
-import { useId } from "react";
+import {
+  Activity,
+  BarChart3,
+  ClipboardCheck,
+  FileText,
+  LayoutDashboard,
+  Link2,
+  ScanSearch,
+  Settings,
+  Users,
+} from "lucide-react";
 
-import { ChevronsUpDown, Link2, LogOut, X } from "lucide-react";
+const roleViews = {
+  "SEO Specialist": [
+    "Overview",
+    "New Scan",
+    "Scan Results",
+    "Reports",
+    "Analytics",
+  ],
 
-import { NAV_GROUPS, canOpenPage } from "../lib/nav";
+  "Content Reviewer": [
+    "Overview",
+    "Manual Review",
+    "Reports",
+  ],
 
-function initials(name = "") {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  return ((parts[0]?.[0] ?? "") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase() || "?";
-}
+  "Marketing Manager": [
+    "Overview",
+    "Reports",
+    "Analytics",
+  ],
+
+  "System Administrator": [
+    "Overview",
+    "Workspace",
+    "Reports",
+  ],
+
+  "Support / Operations": [
+    "Overview",
+    "Support Queue",
+    "Reports",
+  ],
+};
+
+const pageIcons = {
+  Overview: LayoutDashboard,
+  "New Scan": ScanSearch,
+  "Scan Results": Link2,
+  Reports: FileText,
+  Analytics: BarChart3,
+  "Manual Review": ClipboardCheck,
+  Workspace: Users,
+  "Support Queue": Activity,
+  Settings: Settings,
+};
 
 function Sidebar({
-  internalRole = "USER",
-  account,
-  page,
-  workspaces,
-  activeWorkspace,
-  onNavigate,
-  onSelectWorkspace,
-  onSignOut,
-  onClose,
+  role,
+  activePage,
+  onPageChange,
 }) {
-  const scopeId = useId();
+  const pages = roleViews[role] || roleViews["SEO Specialist"];
 
   return (
-    <aside className="sidebar" aria-label="Main navigation">
-      <div className="sidebar-top">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <Link2 size={18} strokeWidth={2.4} />
-          </span>
-          <span className="brand-copy">
-            <strong>TraceLink</strong>
-            <small>SEO URL validation</small>
-          </span>
-          <button type="button" className="icon-button sidebar-close" onClick={onClose} aria-label="Close menu">
-            <X size={18} />
-          </button>
+    <aside className="sidebar">
+      <div className="brand">
+        <div className="brand-mark">
+          <Link2 size={24} />
         </div>
 
-        <div className="scope">
-          <label htmlFor={scopeId} className="scope-label">
-            Workspace
-          </label>
-          <div className="scope-control">
-            <span className={`scope-mono${activeWorkspace ? " is-team" : ""}`} aria-hidden="true">
-              {activeWorkspace ? initials(activeWorkspace.name) : initials(account?.fullName)}
-            </span>
-            <select
-              id={scopeId}
-              value={activeWorkspace?.id ?? ""}
-              onChange={(event) => onSelectWorkspace(event.target.value ? Number(event.target.value) : null)}
-            >
-              <option value="">Personal</option>
-              {workspaces.map((workspace) => (
-                <option key={workspace.id} value={workspace.id}>
-                  {workspace.name}
-                </option>
-              ))}
-            </select>
-            <ChevronsUpDown size={15} className="scope-chevron" aria-hidden="true" />
-          </div>
+        <div>
+          <h1>TraceLink</h1>
+          <p>SEO Intelligence</p>
         </div>
       </div>
 
       <nav className="sidebar-nav">
-        {NAV_GROUPS.map((group) => ({
-          ...group,
-          items: group.items.filter((item) => canOpenPage(item.id, internalRole)),
-        }))
-          .filter((group) => group.items.length > 0)
-          .map((group) => (
-          <div key={group.label} className="nav-group">
-            <p className="nav-label">{group.label}</p>
-            <ul>
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const isActive = page === item.id;
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      className={`nav-item${isActive ? " is-active" : ""}${item.planned ? " is-planned" : ""}`}
-                      aria-current={isActive ? "page" : undefined}
-                      onClick={() => onNavigate(item.id)}
-                    >
-                      <Icon size={17} aria-hidden="true" />
-                      <span className="nav-text">{item.label}</span>
-                      {item.planned && <span className="nav-tag">Soon</span>}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ))}
-      </nav>
+        {pages.map((page) => {
+          const Icon = pageIcons[page] || Activity;
 
-      <div className="sidebar-account">
-        <button
-          type="button"
-          className={`account-link${page === "account" ? " is-active" : ""}`}
-          onClick={() => onNavigate("account")}
-          aria-current={page === "account" ? "page" : undefined}
-          title="Account settings"
-        >
-          <span className="avatar" aria-hidden="true">
-            {initials(account?.fullName)}
-          </span>
-          <span className="account-copy">
-            <strong>{account?.fullName}</strong>
-            <small>{account?.email}</small>
-          </span>
-        </button>
-        <button type="button" className="icon-button" onClick={onSignOut} aria-label="Sign out" title="Sign out">
-          <LogOut size={17} />
-        </button>
-      </div>
+          return (
+            <button
+              key={page}
+              type="button"
+              className={`nav-item ${
+                activePage === page ? "active" : ""
+              }`}
+              onClick={() => onPageChange(page)}
+            >
+              <Icon size={18} />
+              <span>{page}</span>
+            </button>
+          );
+        })}
+      </nav>
     </aside>
   );
 }

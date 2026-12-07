@@ -1,30 +1,48 @@
-import { ChevronRight, Menu, Plus } from "lucide-react";
+import { Bell, ChevronDown } from "lucide-react";
 
-import { PAGE_LABELS } from "../lib/nav";
+const roles = [
+  "SEO Specialist",
+  "Content Reviewer",
+  "Marketing Manager",
+  "System Administrator",
+  "Support / Operations",
+];
 
-function TopBar({ page, activeWorkspace, onOpenNav, onNewScan }) {
+function TopBar({
+  activePage,
+  role,
+  onRoleChange,
+}) {
   return (
     <header className="topbar">
-      <a className="skip-link" href="#main">
-        Skip to content
-      </a>
+      <div className="topbar-title">
+        <h2>{activePage}</h2>
+      </div>
 
-      <button type="button" className="icon-button menu-button" onClick={onOpenNav} aria-label="Open menu">
-        <Menu size={20} />
-      </button>
-
-      <nav className="breadcrumb" aria-label="You are here">
-        <span>{activeWorkspace ? activeWorkspace.name : "Personal"}</span>
-        <ChevronRight size={14} aria-hidden="true" />
-        <strong aria-current="page">{PAGE_LABELS[page] ?? "Overview"}</strong>
-      </nav>
-
-      {page !== "new-scan" && (
-        <button type="button" className="button button-primary topbar-action" onClick={onNewScan}>
-          <Plus size={16} aria-hidden="true" />
-          New scan
+      <div className="topbar-actions">
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Notifications"
+        >
+          <Bell size={18} />
         </button>
-      )}
+
+        <div className="role-selector">
+          <select
+            value={role}
+            onChange={(event) => onRoleChange(event.target.value)}
+          >
+            {roles.map((roleName) => (
+              <option key={roleName} value={roleName}>
+                {roleName}
+              </option>
+            ))}
+          </select>
+
+          <ChevronDown size={16} />
+        </div>
+      </div>
     </header>
   );
 }
