@@ -544,28 +544,44 @@ function ScanResults({ jobId, onJobChange }) {
                     {summary?.findings?.[option.value] ?? 0})
                   </option>
                 ))}
-              </optgroup>
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor={findingId} className="sr-only">
-              Page finding
-            </label>
-            <select id={findingId} value={findingFilter} onChange={(event) => setFindingFilter(event.target.value)}>
-              <option value="">All page findings</option>
-              {FINDING_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label} ({summary.findings?.[option.value] ?? 0})
-                </option>
-              ))}
-            </select>
-          </div>
-          {hasActiveFilters && (
-            <button type="button" className="button button-ghost" onClick={clearFilters}>
-              Clear filters
-            </button>
-          )}
-        </div>
+              </select>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={handleClearFilters}
+                >
+                  Clear filters
+                </button>
+              )}
+
+              <div className="results-toolbar-actions">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={Boolean(exportingFormat)}
+                  onClick={() => handleExport("csv")}
+                >
+                  <Download size={16} />
+                  {exportingFormat === "csv"
+                    ? "Exporting..."
+                    : "Export CSV"}
+                </button>
+
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={Boolean(exportingFormat)}
+                  onClick={() => handleExport("xlsx")}
+                >
+                  <Download size={16} />
+                  {exportingFormat === "xlsx"
+                    ? "Exporting..."
+                    : "Export XLSX"}
+                </button>
+              </div>
+            </div>
 
         {exportError && (
           <p className="field-error toolbar-error" role="alert">
