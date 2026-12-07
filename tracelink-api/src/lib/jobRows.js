@@ -92,7 +92,6 @@ async function getJobRows(jobId, filters = { status: [], finding: [], q: "" }, o
 
     const row = {
       urlId: url.id,
-      resultId: result?.id ?? null, // opens /api/results/:resultId (details, reviews, assignment)
       rowNumber: url.sourceRowNumber,
       originalUrl: url.originalUrl,
       normalizedUrl: url.normalizedUrl,
