@@ -52,6 +52,48 @@ function StatButton({ label, value, tone, groupKey, statusFilter, onFilter }) {
   );
 }
 
+// AI classification filter (SRS FR-7.2). Values match the API's ai=FIELD:VALUE.
+const AI_FILTER_GROUPS = [
+  {
+    label: "Relevance",
+    options: [
+      { value: "RELEVANCE:RELEVANT", label: "Relevant" },
+      { value: "RELEVANCE:PARTIAL", label: "Partly relevant" },
+      { value: "RELEVANCE:IRRELEVANT", label: "Not relevant" },
+    ],
+  },
+  {
+    label: "Content quality",
+    options: [
+      { value: "QUALITY:GOOD", label: "Good quality" },
+      { value: "QUALITY:FAIR", label: "Fair quality" },
+      { value: "QUALITY:POOR", label: "Poor quality" },
+    ],
+  },
+  {
+    label: "Keyword alignment",
+    options: [
+      { value: "ALIGNMENT:ALIGNED", label: "Aligned" },
+      { value: "ALIGNMENT:PARTIAL", label: "Partly aligned" },
+      { value: "ALIGNMENT:NOT_ALIGNED", label: "Not aligned" },
+    ],
+  },
+  {
+    label: "Spam signals",
+    options: [
+      { value: "SPAM:PRESENT", label: "Spam signals present" },
+      { value: "SPAM:ABSENT", label: "No spam signals" },
+    ],
+  },
+  {
+    label: "Evaluation",
+    options: [
+      { value: "EVALUATION:NONE", label: "Not evaluated" },
+      { value: "EVALUATION:FAILED", label: "Evaluation failed" },
+    ],
+  },
+];
+
 const POLL_MS = 1500;
 const FINISHED = new Set(["COMPLETED", "FAILED"]);
 
@@ -68,6 +110,7 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
   const searchId = useId();
   const statusId = useId();
   const findingId = useId();
+  const aiId = useId();
 
   const [job, setJob] = useState(null);
   const [error, setError] = useState(null);
@@ -75,6 +118,7 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
 
   const [statusFilter, setStatusFilter] = useState("");
   const [findingFilter, setFindingFilter] = useState("");
+  const [aiFilter, setAiFilter] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [view, setView] = useState("links");
@@ -99,7 +143,7 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
 
     async function load() {
       try {
-        const data = await getJobResults(jobId, { status: statusFilter, finding: findingFilter, q: searchTerm });
+        const data = await getJobResults(jobId, { status: statusFilter, finding: findingFilter, ai: aiFilter, q: searchTerm });
         if (cancelled) return;
         setJob(data);
         setError(null);
@@ -114,15 +158,16 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
       cancelled = true;
       clearTimeout(timeoutId);
     };
-  }, [jobId, statusFilter, findingFilter, searchTerm, reloadCount]);
+  }, [jobId, statusFilter, findingFilter, aiFilter, searchTerm, reloadCount]);
 
   const closeDrawer = useCallback(() => setOpenResult(null), []);
-  const activeFilters = { status: statusFilter, finding: findingFilter, q: searchTerm };
-  const hasActiveFilters = Boolean(statusFilter || findingFilter || searchTerm);
+  const activeFilters = { status: statusFilter, finding: findingFilter, ai: aiFilter, q: searchTerm };
+  const hasActiveFilters = Boolean(statusFilter || findingFilter || aiFilter || searchTerm);
 
   function clearFilters() {
     setStatusFilter("");
     setFindingFilter("");
+    setAiFilter("");
     setSearchInput("");
     setSearchTerm("");
   }
@@ -434,6 +479,24 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
               ))}
             </select>
           </div>
+          <div className="field">
+            <label htmlFor={aiId} className="sr-only">
+              AI evaluation
+            </label>
+            {/* SRS FR-7.2: filter by AI classification (added 20261207). */}
+            <select id={aiId} value={aiFilter} onChange={(event) => setAiFilter(event.target.value)}>
+              <option value="">All AI evaluations</option>
+              {AI_FILTER_GROUPS.map((group) => (
+                <optgroup key={group.label} label={group.label}>
+                  {group.options.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label} ({summary.ai?.[option.value] ?? 0})
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </div>
           {hasActiveFilters && (
             <button type="button" className="button button-ghost" onClick={clearFilters}>
               Clear filters
@@ -476,7 +539,7 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
                 )
               }
             >
-              {hasActiveFilters ? "Try another search, status or finding." : "Rows appear here as each URL is checked."}
+              {hasActiveFilters ? "Try another search, status, finding or AI evaluation." : "Rows appear here as each URL is checked."}
             </EmptyState>
           </div>
         ) : (

@@ -1,3 +1,5 @@
+/* Tailwind layer: base (TraceLink design tokens and element defaults). See tailwind.css. */
+@layer base {
 /*
   TraceLink design tokens: the original dark-teal palette.
   Teal marks what you can act on; lime, amber and coral mark result severity.
@@ -144,4 +146,5 @@ button:disabled {
   html {
     scroll-behavior: auto;
   }
+}
 }

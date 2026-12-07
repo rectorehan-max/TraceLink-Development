@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 
-import { Check, Copy, Plus, Users } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowRightLeft, Check, Copy, Plus, Settings2, SlidersHorizontal, Trash2, Users } from "lucide-react";
 
 
 import EmptyState from "../components/EmptyState";
@@ -8,16 +8,43 @@ import PageHeader from "../components/PageHeader";
 import {
   acceptInvitation,
   addWorkspaceMember,
+  archiveWorkspace,
   createInvitation,
   createWorkspace,
+  deleteWorkspace,
   listWorkspaceMembers,
   removeWorkspaceMember,
+  restoreWorkspace,
   revokeInvitation,
+  transferWorkspace,
+  updateWorkspace,
   updateWorkspaceMember,
 } from "../services/api";
 import { WORKSPACE_ROLES } from "../lib/status";
+import { readInviteCode } from "../lib/route";
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+
+// Workspace names: stricter than the API's 1-150 characters so lists stay
+// readable and names can't be confused with each other.
+const NAME_MIN = 3;
+const NAME_MAX = 60;
+
+function tidyName(value) {
+  return value.trim().replace(/\s+/g, " ");
+}
+
+function workspaceNameError(value, workspaces) {
+  const name = tidyName(value);
+  if (!name) return "Enter a name for the workspace.";
+  if (name.length < NAME_MIN || name.length > NAME_MAX) return `Use ${NAME_MIN} to ${NAME_MAX} characters.`;
+  if (!/^[\p{L}\p{N}]/u.test(name)) return "Start the name with a letter or a number.";
+  if (!/^[\p{L}\p{N} &'().,_-]+$/u.test(name)) return "Use letters, numbers, spaces and & ' ( ) . , _ - only.";
+  if (workspaces.some((workspace) => workspace.name.toLowerCase() === name.toLowerCase())) {
+    return "You already have a workspace with this name. Choose a different one.";
+  }
+  return "";
+}
 
 function parseAccountId(value) {
   const id = Number(value);
@@ -27,6 +54,22 @@ function parseAccountId(value) {
 function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWorkspace, onRefresh }) {
   const ownedWorkspaces = workspaces.filter((workspace) => workspace.role === "OWNER");
   const managedWorkspaces = workspaces.filter((workspace) => ["OWNER", "ADMIN"].includes(workspace.role));
+  const [rosterId, setRosterId] = useState("");
+  const [settingsId, setSettingsId] = useState("");
+
+  function manage(workspaceId) {
+    setRosterId(String(workspaceId));
+    requestAnimationFrame(() =>
+      document.getElementById("members-heading")?.scrollIntoView({ behavior: "smooth", block: "start" })
+    );
+  }
+
+  function openSettings(workspaceId) {
+    setSettingsId(String(workspaceId));
+    requestAnimationFrame(() =>
+      document.getElementById("settings-heading")?.scrollIntoView({ behavior: "smooth", block: "start" })
+    );
+  }
 
   return (
     <div className="page">
@@ -47,9 +90,26 @@ function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWo
             activeWorkspace={activeWorkspace}
             onSelectWorkspace={onSelectWorkspace}
             onRefresh={onRefresh}
+            onManage={manage}
+            onSettings={openSettings}
           />
-          <InvitationPanel ownedWorkspaces={ownedWorkspaces} accountId={account.id} />
-          <MemberRoster managedWorkspaces={managedWorkspaces} accountId={account.id} />
+          <WorkspaceSettings
+            ownedWorkspaces={ownedWorkspaces}
+            allWorkspaces={workspaces}
+            accountId={account.id}
+            workspaceId={settingsId}
+            onWorkspaceChange={setSettingsId}
+            activeWorkspace={activeWorkspace}
+            onSelectWorkspace={onSelectWorkspace}
+            onRefresh={onRefresh}
+          />
+          <InvitationPanel ownedWorkspaces={ownedWorkspaces.filter((workspace) => workspace.status !== "ARCHIVED")} accountId={account.id} />
+          <MemberRoster
+            managedWorkspaces={managedWorkspaces}
+            accountId={account.id}
+            workspaceId={rosterId}
+            onWorkspaceChange={setRosterId}
+          />
         </div>
 
         <aside className="split-side">
@@ -64,7 +124,10 @@ function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWo
             <dl className="role-list">
               <div>
                 <dt>Owner</dt>
-                <dd>Created the workspace. Adds and removes members and changes their roles.</dd>
+                <dd>
+                  Manages members and roles, edits the workspace's details, archives or deletes it, and can hand ownership to
+                  another member.
+                </dd>
               </div>
               <div>
                 <dt>Admin</dt>
@@ -82,31 +145,152 @@ function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWo
   );
 }
 
-function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefresh }) {
+function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefresh, onManage, onSettings }) {
   const nameId = useId();
+  const hintId = useId();
+  const descriptionId = useId();
+  const teamId = useId();
   const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [teamName, setTeamName] = useState("");
+  const [touched, setTouched] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [counts, setCounts] = useState({});
+
+  const owned = workspaces.filter((workspace) => workspace.role === "OWNER");
+  const shared = workspaces.filter((workspace) => workspace.role !== "OWNER");
+  const managedKey = workspaces
+    .filter((workspace) => ["OWNER", "ADMIN"].includes(workspace.role))
+    .map((workspace) => workspace.id)
+    .join(",");
+
+  // Member counts for workspaces this account manages (members can't read the list).
+  useEffect(() => {
+    if (!managedKey) return undefined;
+    let cancelled = false;
+    Promise.all(
+      managedKey.split(",").map((id) =>
+        listWorkspaceMembers(Number(id))
+          .then((members) => [id, members.length])
+          .catch(() => [id, null])
+      )
+    ).then((entries) => {
+      if (!cancelled) setCounts(Object.fromEntries(entries));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [managedKey]);
+
+  const liveError = touched ? workspaceNameError(name, workspaces) : "";
 
   async function handleCreate(event) {
     event.preventDefault();
-    if (!name.trim()) {
-      setError("Enter a name for the workspace.");
+    setTouched(true);
+    const problem = workspaceNameError(name, workspaces);
+    if (problem) {
+      setError("");
       return;
     }
 
     setBusy(true);
     setError("");
     try {
-      const workspace = await createWorkspace(name.trim());
+      const workspace = await createWorkspace(tidyName(name), { description: description.trim(), teamName: teamName.trim() });
       await onRefresh();
       onSelectWorkspace(workspace.id);
       setName("");
+      setDescription("");
+      setTeamName("");
+      setTouched(false);
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  function renderTable(list, caption) {
+    return (
+      <div className="workspace-group">
+        <h3 className="workspace-group-title">
+          {caption} <span className="muted">({list.length})</span>
+        </h3>
+        <div className="table-scroll table-flush">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Your role</th>
+                <th scope="col">Members</th>
+                <th scope="col">Created</th>
+                <th scope="col">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((workspace) => {
+                const inUse = activeWorkspace?.id === workspace.id;
+                const manages = ["OWNER", "ADMIN"].includes(workspace.role);
+                const count = counts[String(workspace.id)];
+                return (
+                  <tr key={workspace.id}>
+                    <td>
+                      <strong>{workspace.name}</strong>
+                      {workspace.status === "ARCHIVED" && <span className="pill tone-neutral workspace-archived">Archived</span>}
+                      {(workspace.teamName || workspace.description) && (
+                        <span className="workspace-sub muted">
+                          {[workspace.teamName, workspace.description].filter(Boolean).join(" · ")}
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <span className={`pill role-${workspace.role.toLowerCase()}`}>
+                        {WORKSPACE_ROLES[workspace.role] ?? workspace.role}
+                      </span>
+                    </td>
+                    <td className="workspace-count">{manages ? (count ?? "…") : <span className="muted">—</span>}</td>
+                    <td className="col-time">{dateFormat.format(new Date(workspace.createdAt))}</td>
+                    <td className="col-action">
+                      <span className="workspace-actions">
+                        {workspace.role === "OWNER" && (
+                          <button type="button" className="button button-ghost button-small" onClick={() => onSettings(workspace.id)}>
+                            <SlidersHorizontal size={14} aria-hidden="true" />
+                            Settings
+                          </button>
+                        )}
+                        {manages && (
+                          <button type="button" className="button button-ghost button-small" onClick={() => onManage(workspace.id)}>
+                            <Settings2 size={14} aria-hidden="true" />
+                            Manage members
+                          </button>
+                        )}
+                        {inUse ? (
+                          <span className="in-use">
+                            <Check size={15} aria-hidden="true" />
+                            In use
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            onClick={() => onSelectWorkspace(workspace.id)}
+                          >
+                            Use this workspace
+                          </button>
+                        )}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -124,11 +308,29 @@ function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefre
           <input
             id={nameId}
             type="text"
-            maxLength={150}
+            maxLength={NAME_MAX}
             placeholder="e.g. Client SEO team"
             value={name}
+            aria-invalid={Boolean(liveError)}
+            aria-describedby={hintId}
+            onBlur={() => name && setTouched(true)}
             onChange={(event) => setName(event.target.value)}
           />
+          <p id={hintId} className={liveError ? "field-error" : "field-hint"} role={liveError ? "alert" : undefined}>
+            {liveError || `${NAME_MIN} to ${NAME_MAX} characters, starting with a letter or number. Must differ from your other workspaces.`}
+          </p>
+        </div>
+        <div className="field">
+          <label htmlFor={teamId}>
+            Team name <span className="muted">(optional)</span>
+          </label>
+          <input id={teamId} type="text" maxLength={150} placeholder="e.g. Marketing" value={teamName} onChange={(event) => setTeamName(event.target.value)} />
+        </div>
+        <div className="field field-grow">
+          <label htmlFor={descriptionId}>
+            Description <span className="muted">(optional)</span>
+          </label>
+          <input id={descriptionId} type="text" maxLength={1000} placeholder="What this workspace is for" value={description} onChange={(event) => setDescription(event.target.value)} />
         </div>
         <button type="submit" className="button button-primary" disabled={busy}>
           <Plus size={16} aria-hidden="true" />
@@ -148,53 +350,9 @@ function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefre
           </EmptyState>
         </div>
       ) : (
-        <div className="table-scroll table-flush">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">Your role</th>
-                <th scope="col">Created</th>
-                <th scope="col">
-                  <span className="sr-only">Action</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {workspaces.map((workspace) => {
-                const inUse = activeWorkspace?.id === workspace.id;
-                return (
-                  <tr key={workspace.id}>
-                    <td>
-                      <strong>{workspace.name}</strong>
-                    </td>
-                    <td>
-                      <span className={`pill role-${workspace.role.toLowerCase()}`}>
-                        {WORKSPACE_ROLES[workspace.role] ?? workspace.role}
-                      </span>
-                    </td>
-                    <td className="col-time">{dateFormat.format(new Date(workspace.createdAt))}</td>
-                    <td className="col-action">
-                      {inUse ? (
-                        <span className="in-use">
-                          <Check size={15} aria-hidden="true" />
-                          In use
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="button button-secondary button-small"
-                          onClick={() => onSelectWorkspace(workspace.id)}
-                        >
-                          Use this workspace
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="workspace-groups">
+          {owned.length > 0 && renderTable(owned, "Owned by you")}
+          {shared.length > 0 && renderTable(shared, "Shared with you")}
         </div>
       )}
     </section>
@@ -204,12 +362,11 @@ function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefre
 // Member directory for owners and admins (GET /workspaces/:id/members).
 // Owners can also add members, change roles and remove members; admins only
 // view the roster. Members can't read the directory, so they see a note.
-function MemberRoster({ managedWorkspaces, accountId }) {
+function MemberRoster({ managedWorkspaces, accountId, workspaceId, onWorkspaceChange }) {
   const workspaceFieldId = useId();
   const accountFieldId = useId();
   const roleFieldId = useId();
 
-  const [workspaceId, setWorkspaceId] = useState("");
   const [roster, setRoster] = useState({ key: null, members: null, error: null });
   const [reload, setReload] = useState(0);
   const [addId, setAddId] = useState("");
@@ -315,7 +472,7 @@ function MemberRoster({ managedWorkspaces, accountId }) {
               id={workspaceFieldId}
               value={selected.id}
               onChange={(event) => {
-                setWorkspaceId(event.target.value);
+                onWorkspaceChange(event.target.value);
                 setMessage(null);
                 setConfirmRemove(null);
               }}
@@ -457,22 +614,283 @@ function MemberRoster({ managedWorkspaces, accountId }) {
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function CopyButton({ text, label = "Copy" }) {
-  const [copied, setCopied] = useState(false);
-  async function copy() {
+// The Clipboard API is missing on plain-http addresses other than localhost and
+// can be refused by the browser, so fall back to the older copy command.
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    let ok;
     try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      ok = document.execCommand("copy");
     } catch {
-      setCopied(false);
+      ok = false;
     }
+    area.remove();
+    return ok;
+  }
+}
+
+// Always answers the click: "Copied", or a message to copy by hand.
+function CopyButton({ text, label = "Copy" }) {
+  const [state, setState] = useState("idle");
+  async function copy() {
+    setState((await copyText(String(text))) ? "copied" : "failed");
+    setTimeout(() => setState("idle"), 2500);
   }
   return (
-    <button type="button" className="button button-secondary button-small" onClick={copy}>
-      {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
-      {copied ? "Copied" : label}
-    </button>
+    <>
+      <button type="button" className="button button-secondary button-small" onClick={copy}>
+        {state === "copied" ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+        {state === "copied" ? "Copied" : label}
+      </button>
+      <span className="sr-only" role="status">
+        {state === "copied" ? "Copied to the clipboard." : ""}
+      </span>
+      {state === "failed" && (
+        <span className="field-error" role="alert">
+          Couldn't copy. Select the text and press Ctrl+C.
+        </span>
+      )}
+    </>
+  );
+}
+
+// SRS FR-2.3, FR-2.4, FR-2.6: the owner edits details, archives or restores,
+// hands ownership to an active member, or deletes the workspace once alone.
+function WorkspaceSettings({ ownedWorkspaces, allWorkspaces, accountId, workspaceId, onWorkspaceChange, activeWorkspace, onSelectWorkspace, onRefresh }) {
+  const pickerId = useId();
+  const selected = ownedWorkspaces.find((workspace) => String(workspace.id) === workspaceId) ?? ownedWorkspaces[0];
+  if (!selected) return null;
+  return (
+    <section className="panel" aria-labelledby="settings-heading">
+      <div className="panel-head">
+        <div>
+          <h2 id="settings-heading">Workspace settings</h2>
+          <p>Only the owner sees this. Archived workspaces stay readable but can't take new scans, members or invitations.</p>
+        </div>
+        {ownedWorkspaces.length > 1 && (
+          <div className="field panel-head-field">
+            <label htmlFor={pickerId}>Workspace</label>
+            <select id={pickerId} value={selected.id} onChange={(event) => onWorkspaceChange(event.target.value)}>
+              {ownedWorkspaces.map((workspace) => (
+                <option key={workspace.id} value={workspace.id}>
+                  {workspace.name}
+                  {workspace.status === "ARCHIVED" ? " (archived)" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+      <SettingsBody
+        key={selected.id}
+        workspace={selected}
+        otherNames={allWorkspaces.filter((workspace) => workspace.id !== selected.id)}
+        accountId={accountId}
+        isActive={activeWorkspace?.id === selected.id}
+        onSelectWorkspace={onSelectWorkspace}
+        onRefresh={onRefresh}
+      />
+    </section>
+  );
+}
+
+function SettingsBody({ workspace, otherNames, accountId, isActive, onSelectWorkspace, onRefresh }) {
+  const nameId = useId();
+  const teamId = useId();
+  const descriptionId = useId();
+  const transferId = useId();
+  const deleteId = useId();
+  const archived = workspace.status === "ARCHIVED";
+  const [form, setForm] = useState({ name: workspace.name, teamName: workspace.teamName ?? "", description: workspace.description ?? "" });
+  const [members, setMembers] = useState(null);
+  const [newOwner, setNewOwner] = useState("");
+  const [confirmName, setConfirmName] = useState("");
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    listWorkspaceMembers(workspace.id)
+      .then((list) => {
+        if (!cancelled) setMembers(list.filter((member) => member.userId !== accountId));
+      })
+      .catch(() => {
+        if (!cancelled) setMembers([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace.id, accountId]);
+
+  async function run(action, work, successText) {
+    setBusy(action);
+    setMessage(null);
+    try {
+      await work();
+      await onRefresh();
+      setMessage({ tone: "ok", text: successText });
+    } catch (err) {
+      setMessage({ tone: "error", text: err.message, action });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function saveDetails(event) {
+    event.preventDefault();
+    const problem = workspaceNameError(form.name, otherNames);
+    if (problem) return setMessage({ tone: "error", text: problem, action: "details" });
+    const fields = {};
+    if (tidyName(form.name) !== workspace.name) fields.name = tidyName(form.name);
+    if (form.teamName.trim() !== (workspace.teamName ?? "")) fields.teamName = form.teamName.trim() || null;
+    if (form.description.trim() !== (workspace.description ?? "")) fields.description = form.description.trim() || null;
+    if (!Object.keys(fields).length) return setMessage({ tone: "error", text: "Change a detail first, then save.", action: "details" });
+    return run("details", () => updateWorkspace(workspace.id, fields), "Details saved.");
+  }
+
+  function transfer() {
+    const member = members?.find((entry) => String(entry.userId) === newOwner);
+    if (!member) return setMessage({ tone: "error", text: "Choose the member who becomes the owner.", action: "transfer" });
+    if (!window.confirm(`Make ${member.fullName} the owner of "${workspace.name}"? You'll stay in it as a member and lose owner controls.`)) return undefined;
+    return run("transfer", () => transferWorkspace(workspace.id, member.userId), `${member.fullName} now owns this workspace. Both of you were notified.`);
+  }
+
+  function remove() {
+    if (confirmName.trim() !== workspace.name) {
+      return setMessage({ tone: "error", text: "Type the workspace name exactly as shown to delete it.", action: "delete" });
+    }
+    return run(
+      "delete",
+      async () => {
+        await deleteWorkspace(workspace.id, confirmName.trim());
+        if (isActive) onSelectWorkspace(null);
+      },
+      "Workspace deleted."
+    );
+  }
+
+  const note = (action) =>
+    message && (message.action === action || (!message.action && action === "status")) ? (
+      <p className={message.tone === "ok" ? "banner banner-ok" : "field-error"} role={message.tone === "ok" ? "status" : "alert"}>
+        {message.text}
+      </p>
+    ) : null;
+
+  return (
+    <div className="panel-body form-stack settings-body">
+      {message?.tone === "ok" && note(message.action ?? "status")}
+
+      <form className="form-stack" onSubmit={saveDetails} noValidate>
+        <h3 className="settings-title">Details</h3>
+        <div className="settings-grid">
+          <div className="field">
+            <label htmlFor={nameId}>Name</label>
+            <input id={nameId} type="text" maxLength={NAME_MAX} value={form.name} disabled={archived} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} />
+          </div>
+          <div className="field">
+            <label htmlFor={teamId}>Team name</label>
+            <input id={teamId} type="text" maxLength={150} value={form.teamName} disabled={archived} onChange={(event) => setForm((current) => ({ ...current, teamName: event.target.value }))} />
+          </div>
+        </div>
+        <div className="field">
+          <label htmlFor={descriptionId}>Description</label>
+          <textarea id={descriptionId} rows={2} maxLength={1000} value={form.description} disabled={archived} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} />
+        </div>
+        {message?.tone === "error" && note("details")}
+        <div>
+          {archived ? (
+            <p className="field-hint">Restore the workspace to edit its details.</p>
+          ) : (
+            <button type="submit" className="button button-primary" disabled={Boolean(busy)}>
+              {busy === "details" ? "Saving…" : "Save details"}
+            </button>
+          )}
+        </div>
+      </form>
+
+      <div className="settings-block">
+        <h3 className="settings-title">{archived ? "Restore" : "Archive"}</h3>
+        <p className="muted">
+          {archived
+            ? `Archived ${workspace.archivedAt ? dateFormat.format(new Date(workspace.archivedAt)) : ""}. Restoring lets members scan and invite again.`
+            : "Archiving keeps every scan readable and exportable, but stops new scans, member changes and invitations. Pending invitations stop working."}
+        </p>
+        {message?.tone === "error" && note("status")}
+        <div>
+          {archived ? (
+            <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => run("status", () => restoreWorkspace(workspace.id), "Workspace restored.")}>
+              <ArchiveRestore size={15} aria-hidden="true" />
+              {busy === "status" ? "Restoring…" : "Restore workspace"}
+            </button>
+          ) : (
+            <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => run("status", () => archiveWorkspace(workspace.id), "Workspace archived. It's now read-only.")}>
+              <Archive size={15} aria-hidden="true" />
+              {busy === "status" ? "Archiving…" : "Archive workspace"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="settings-block">
+        <h3 className="settings-title">Transfer ownership</h3>
+        <p className="muted">The new owner gets every owner control; you stay in the workspace as a member. Both of you get an email.</p>
+        {archived ? (
+          <p className="field-hint">Restore the workspace to transfer it.</p>
+        ) : members && members.length === 0 ? (
+          <p className="field-hint">Invite someone first: ownership can only go to a current member.</p>
+        ) : (
+          <div className="inline-form">
+            <div className="field field-grow">
+              <label htmlFor={transferId}>New owner</label>
+              <select id={transferId} value={newOwner} onChange={(event) => setNewOwner(event.target.value)} disabled={!members}>
+                <option value="">{members ? "Choose a member" : "Loading members…"}</option>
+                {(members ?? []).map((member) => (
+                  <option key={member.userId} value={member.userId}>
+                    {member.fullName} (account {member.userId})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={transfer}>
+              <ArrowRightLeft size={15} aria-hidden="true" />
+              {busy === "transfer" ? "Transferring…" : "Transfer"}
+            </button>
+          </div>
+        )}
+        {message?.tone === "error" && note("transfer")}
+      </div>
+
+      <div className="settings-block settings-danger">
+        <h3 className="settings-title">Delete workspace</h3>
+        <p className="muted">
+          Deletes the workspace and every scan saved to it. This can't be undone. Remove the other members (or transfer ownership)
+          first.
+        </p>
+        <div className="inline-form">
+          <div className="field field-grow">
+            <label htmlFor={deleteId}>
+              Type <strong>{workspace.name}</strong> to confirm
+            </label>
+            <input id={deleteId} type="text" autoComplete="off" value={confirmName} onChange={(event) => setConfirmName(event.target.value)} />
+          </div>
+          <button type="button" className="button button-danger" disabled={Boolean(busy)} onClick={remove}>
+            <Trash2 size={15} aria-hidden="true" />
+            {busy === "delete" ? "Deleting…" : "Delete workspace"}
+          </button>
+        </div>
+        {message?.tone === "error" && note("delete")}
+      </div>
+    </div>
   );
 }
 
@@ -482,7 +900,7 @@ function InvitationPanel({ ownedWorkspaces, accountId }) {
   const workspaceFieldId = useId();
   const inviteeFieldId = useId();
   const [workspaceId, setWorkspaceId] = useState("");
-  const [inviteeId, setInviteeId] = useState("");
+  const [invitee, setInvitee] = useState("");
   const [issued, setIssued] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -490,18 +908,24 @@ function InvitationPanel({ ownedWorkspaces, accountId }) {
   if (ownedWorkspaces.length === 0) return null;
   const selected = ownedWorkspaces.find((w) => w.id === Number(workspaceId)) ?? ownedWorkspaces[0];
 
+  // SRS FR-2.2: invite by email; an account ID still works.
   async function handleInvite(event) {
     event.preventDefault();
-    const id = Number(inviteeId);
-    if (!Number.isInteger(id) || id <= 0) return setError("Enter the account ID of the person you're inviting.");
-    if (id === accountId) return setError("You're already the owner of this workspace.");
+    const value = invitee.trim();
+    const isId = /^\d+$/.test(value);
+    if (!value) return setError("Enter the email address of the person you're inviting.");
+    if (isId ? Number(value) === accountId : false) return setError("You're already the owner of this workspace.");
+    if (!isId && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return setError("Enter a full email address, such as name@example.com.");
 
     setBusy(true);
     setError("");
     try {
-      const { invitation, token } = await createInvitation(selected.id, id);
-      setIssued((current) => [{ ...invitation, token, workspaceName: selected.name, status: "pending" }, ...current]);
-      setInviteeId("");
+      const { invitation, token, emailed } = await createInvitation(selected.id, isId ? { inviteeId: Number(value) } : { email: value });
+      setIssued((current) => [
+        { ...invitation, token, emailed, sentTo: isId ? `Account ${value}` : value, workspaceName: selected.name, status: "pending" },
+        ...current,
+      ]);
+      setInvitee("");
     } catch (err) {
       setError(err.message);
     } finally {
@@ -528,7 +952,10 @@ function InvitationPanel({ ownedWorkspaces, accountId }) {
       <div className="panel-head">
         <div>
           <h2 id="invite-heading">Invite a member</h2>
-          <p>Creates a one-time code for one account. It expires after 24 hours. Email delivery isn't available yet, so send the code yourself.</p>
+          <p>
+            We email them a link that works once and expires after 24 hours. They join after accepting it. The code is also shown
+            here in case the email doesn't arrive.
+          </p>
         </div>
       </div>
       <form className="inline-form" onSubmit={handleInvite} noValidate>
@@ -543,18 +970,20 @@ function InvitationPanel({ ownedWorkspaces, accountId }) {
           </select>
         </div>
         <div className="field">
-          <label htmlFor={inviteeFieldId}>Their account ID</label>
+          <label htmlFor={inviteeFieldId}>Their email</label>
           <input
             id={inviteeFieldId}
             type="text"
-            inputMode="numeric"
-            placeholder="e.g. 12"
-            value={inviteeId}
-            onChange={(event) => setInviteeId(event.target.value.replace(/\D/g, ""))}
+            inputMode="email"
+            autoComplete="off"
+            placeholder="name@example.com or an account ID"
+            maxLength={255}
+            value={invitee}
+            onChange={(event) => setInvitee(event.target.value)}
           />
         </div>
         <button type="submit" className="button button-primary" disabled={busy}>
-          {busy ? "Creating…" : "Create invitation"}
+          {busy ? "Sending…" : "Send invitation"}
         </button>
         {error && (
           <p className="field-error inline-form-error" role="alert">
@@ -569,8 +998,11 @@ function InvitationPanel({ ownedWorkspaces, accountId }) {
             <li key={invite.id} className={`invite invite-${invite.status}`}>
               <div className="invite-head">
                 <strong>
-                  Account {invite.inviteeId} to {invite.workspaceName}
+                  {invite.sentTo} to {invite.workspaceName}
                 </strong>
+                {invite.status === "pending" && (
+                  <span className="ml-2 text-sm text-muted">{invite.emailed ? "Email sent" : "Email couldn't be sent: share the code below"}</span>
+                )}
                 <span className={`pill tone-${invite.status === "pending" ? "pending" : "neutral"}`}>
                   {invite.status === "pending" ? `Expires ${timeFormat.format(new Date(invite.expiresAt))}` : "Revoked"}
                 </span>
@@ -601,12 +1033,17 @@ function InvitationPanel({ ownedWorkspaces, accountId }) {
 
 function AcceptInvitation({ onAccepted }) {
   const codeId = useId();
-  const [code, setCode] = useState("");
+  // Opened from the invitation email: the code is already filled in.
+  const [code, setCode] = useState(() => readInviteCode(window.location.hash));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (!code.trim()) {
+      setMessage({ tone: "error", text: "Paste the invitation code first." });
+      return;
+    }
     if (!/^[A-Za-z0-9_-]{43}$/.test(code.trim())) {
       setMessage({ tone: "error", text: "Paste the full 43-character code you were sent." });
       return;
@@ -647,7 +1084,7 @@ function AcceptInvitation({ onAccepted }) {
           </p>
         )}
         <div>
-          <button type="submit" className="button button-primary" disabled={busy || !code.trim()}>
+          <button type="submit" className="button button-primary" disabled={busy}>
             {busy ? "Joining…" : "Join workspace"}
           </button>
         </div>
@@ -657,18 +1094,6 @@ function AcceptInvitation({ onAccepted }) {
 }
 
 function AccountIdCard({ accountId }) {
-  const [copied, setCopied] = useState(false);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(String(accountId));
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
-  }
-
   return (
     <section className="panel account-id" aria-labelledby="account-id-heading">
       <div className="panel-head">
@@ -679,10 +1104,7 @@ function AccountIdCard({ accountId }) {
       </div>
       <div className="panel-body account-id-body">
         <span className="account-id-value">{accountId}</span>
-        <button type="button" className="button button-secondary button-small" onClick={copy}>
-          {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
-          {copied ? "Copied" : "Copy"}
-        </button>
+        <CopyButton text={accountId} />
       </div>
     </section>
   );

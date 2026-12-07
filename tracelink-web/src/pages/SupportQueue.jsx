@@ -1,18 +1,27 @@
 import { useEffect, useId, useState } from "react";
 
-import { CircleAlert, Inbox, LoaderCircle } from "lucide-react";
+import { CircleAlert, Inbox, LoaderCircle, RefreshCw } from "lucide-react";
 
 import EmptyState from "../components/EmptyState";
 import PageHeader from "../components/PageHeader";
-import { assignTicket, listSupportQueue, resolveTicket } from "../services/api";
+import { assignTicket, escalateTicket, listSupportQueue, resolveTicket } from "../services/api";
+
+const ESCALATION_ROLES = { ADMIN: "System Administrators", OPERATOR: "Platform Operators" };
 import { TicketItem } from "./Support";
 
-// Internal support staff: every ticket, newest first, with assign and resolve.
+const REFRESH_MS = 30000;
+const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+
+// Internal support staff: every ticket from every account, newest first, with
+// assign and resolve. Refreshes on its own so new tickets show up without a reload.
 function SupportQueue({ account }) {
   const [tickets, setTickets] = useState(null);
   const [nextBeforeId, setNextBeforeId] = useState(null);
   const [error, setError] = useState(null);
   const [openId, setOpenId] = useState(null);
+  const [reload, setReload] = useState(0);
+  const [updatedAt, setUpdatedAt] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -21,13 +30,23 @@ function SupportQueue({ account }) {
         if (cancelled) return;
         setTickets(data.tickets);
         setNextBeforeId(data.nextBeforeId);
+        setError(null);
+        setUpdatedAt(new Date());
       })
       .catch((err) => {
         if (!cancelled) setError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setRefreshing(false);
       });
     return () => {
       cancelled = true;
     };
+  }, [reload]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setReload((count) => count + 1), REFRESH_MS);
+    return () => clearInterval(timer);
   }, []);
 
   async function loadMore() {
@@ -48,8 +67,25 @@ function SupportQueue({ account }) {
 
   return (
     <div className="page">
-      <PageHeader title="Support queue">
-        Tickets from all TraceLink users. Assign one to a support account, then resolve it with a note the requester can read.
+      <PageHeader
+        title="Support queue"
+        actions={
+          <button
+            type="button"
+            className="button button-secondary"
+            disabled={refreshing}
+            onClick={() => {
+              setRefreshing(true);
+              setReload((count) => count + 1);
+            }}
+          >
+            <RefreshCw size={15} aria-hidden="true" className={refreshing ? "spin" : undefined} />
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </button>
+        }
+      >
+        Tickets from every TraceLink account. Assign one to a support account, then resolve it with a note the requester can read.
+        {updatedAt && <span className="queue-updated"> Updated {timeFormat.format(updatedAt)}; refreshes every 30 seconds.</span>}
       </PageHeader>
 
       {tickets && tickets.length > 0 && (
@@ -128,25 +164,62 @@ function SupportQueue({ account }) {
 function TicketActions({ ticket, accountId, onUpdated }) {
   const assigneeId = useId();
   const resolutionId = useId();
+  const escalateRoleId = useId();
+  const escalateNoteId = useId();
   const [assignee, setAssignee] = useState(String(ticket.assigneeId ?? accountId));
   const [resolution, setResolution] = useState("");
+  const [escalating, setEscalating] = useState(false);
+  const [toRole, setToRole] = useState("ADMIN");
+  const [evidence, setEvidence] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
 
   async function run(action) {
+    if (action === "assign" && !assignee) {
+      setError("Enter the account ID of the support staff member to assign.");
+      return;
+    }
+    if (action === "resolve" && !resolution.trim()) {
+      setError("Write a resolution note first. The requester sees it.");
+      return;
+    }
+    if (action === "escalate" && !evidence.trim()) {
+      setError("Describe what you verified so the receiving team can act on it.");
+      return;
+    }
     setBusy(action);
     setError("");
     try {
       const { ticket: updated } =
         action === "assign"
           ? await assignTicket(ticket.id, Number(assignee))
-          : await resolveTicket(ticket.id, resolution.trim());
+          : action === "escalate"
+            ? await escalateTicket(ticket.id, toRole, evidence.trim())
+            : await resolveTicket(ticket.id, resolution.trim());
       onUpdated(updated);
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy("");
     }
+  }
+
+  // SRS FR-8.2 / FR-8.8: once escalated, the receiving role resolves it.
+  if (ticket.escalatedToRole) {
+    return (
+      <div className="ticket-actions">
+        <p className="banner banner-warn" role="status">
+          Escalated to {ESCALATION_ROLES[ticket.escalatedToRole] ?? ticket.escalatedToRole}
+          {ticket.escalatedAt ? ` on ${new Date(ticket.escalatedAt).toLocaleString()}` : ""}. They resolve it from their Escalated
+          tickets screen.
+        </p>
+        {ticket.escalationNote && (
+          <p className="muted">
+            <strong>Evidence sent:</strong> {ticket.escalationNote}
+          </p>
+        )}
+      </div>
+    );
   }
 
   return (
@@ -162,7 +235,7 @@ function TicketActions({ ticket, accountId, onUpdated }) {
             onChange={(event) => setAssignee(event.target.value.replace(/\D/g, ""))}
           />
         </div>
-        <button type="button" className="button button-secondary" disabled={Boolean(busy) || !assignee} onClick={() => run("assign")}>
+        <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => run("assign")}>
           {busy === "assign" ? "Assigning…" : ticket.assigneeId ? "Reassign" : "Assign"}
         </button>
       </div>
@@ -186,12 +259,48 @@ function TicketActions({ ticket, accountId, onUpdated }) {
         <button
           type="button"
           className="button button-primary"
-          disabled={Boolean(busy) || !resolution.trim()}
+          disabled={Boolean(busy)}
           onClick={() => run("resolve")}
         >
           {busy === "resolve" ? "Resolving…" : "Resolve ticket"}
         </button>
+        <button type="button" className="button button-ghost" aria-expanded={escalating} onClick={() => setEscalating((open) => !open)}>
+          {escalating ? "Cancel escalation" : "Escalate…"}
+        </button>
       </div>
+      {escalating && (
+        <div className="escalate-form form-stack">
+          <p className="muted">
+            Hand this ticket to another internal team when it needs their role. It moves to their queue; your access doesn't change.
+          </p>
+          <div className="field">
+            <label htmlFor={escalateRoleId}>Escalate to</label>
+            <select id={escalateRoleId} value={toRole} onChange={(event) => setToRole(event.target.value)}>
+              {Object.entries(ESCALATION_ROLES).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor={escalateNoteId}>Evidence</label>
+            <textarea
+              id={escalateNoteId}
+              rows={3}
+              maxLength={2000}
+              value={evidence}
+              placeholder="What you checked and found, e.g. log entries, job IDs, account IDs."
+              onChange={(event) => setEvidence(event.target.value)}
+            />
+          </div>
+          <div>
+            <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => run("escalate")}>
+              {busy === "escalate" ? "Escalating…" : `Escalate to ${ESCALATION_ROLES[toRole]}`}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

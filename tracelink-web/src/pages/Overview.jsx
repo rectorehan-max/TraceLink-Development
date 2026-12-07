@@ -4,6 +4,7 @@ import { CircleAlert, Plus } from "lucide-react";
 
 import EmptyState from "../components/EmptyState";
 import JobLookup from "../components/JobLookup";
+import LinkHealth from "../components/LinkHealth";
 import PageHeader from "../components/PageHeader";
 import { listJobs } from "../services/api";
 import { JobProgress, JobStatusPill } from "./ScanHistory";
@@ -51,6 +52,8 @@ function Overview({ account, activeWorkspace, onNewScan, onOpenJob, onViewHistor
       <PageHeader title={firstName ? `Hello, ${firstName}` : "Overview"}>
         Check which links in a spreadsheet still work, then review and export the ones that need fixing.
       </PageHeader>
+
+      <LinkHealth onOpenJob={onOpenJob} />
 
       <div className="overview-grid">
         <section className="panel" aria-labelledby="recent-heading">

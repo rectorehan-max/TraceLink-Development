@@ -19,7 +19,7 @@ function TopBar({ page, activeWorkspace, onOpenNav, onNewScan }) {
         <strong aria-current="page">{PAGE_LABELS[page] ?? "Overview"}</strong>
       </nav>
 
-      {page !== "new-scan" && (
+      {onNewScan && page !== "new-scan" && (
         <button type="button" className="button button-primary topbar-action" onClick={onNewScan}>
           <Plus size={16} aria-hidden="true" />
           New scan

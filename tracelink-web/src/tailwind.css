@@ -1,0 +1,62 @@
+/*
+  Tailwind CSS v4: the web app's styling engine (Final Paper 3 and SRS 2.3:
+  "React, Vite and Tailwind CSS"). Added 20261207.
+
+  Layers, lowest priority first:
+    theme       Tailwind's design variables (spacing, breakpoints, ...)
+    base        index.css: TraceLink's tokens and element defaults
+    components  App.css: TraceLink's component classes (.panel, .button, ...)
+    utilities   Tailwind utility classes, so they can adjust any component
+
+  Tailwind's own reset (preflight) is left out on purpose: index.css already
+  sets the element defaults, and the reset would change headings, lists and
+  buttons across every screen.
+*/
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+/* Only TraceLink's palette is available as colour utilities. */
+@theme {
+  --color-*: initial;
+}
+
+/*
+  TraceLink's tokens (defined in index.css) as Tailwind theme values, so
+  utilities match the dark-teal design: bg-panel, text-muted, border-line,
+  text-teal, bg-coral-soft, font-mono, rounded-panel, ...
+*/
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-sidebar: var(--sidebar);
+  --color-panel: var(--panel);
+  --color-panel-raised: var(--panel-raised);
+  --color-panel-soft: var(--panel-soft);
+  --color-field: var(--field);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+
+  --color-fg: var(--text);
+  --color-fg-2: var(--text-2);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+
+  --color-teal: var(--teal);
+  --color-teal-hover: var(--teal-hover);
+  --color-teal-soft: var(--teal-soft);
+  --color-teal-ink: var(--teal-ink);
+  --color-lime: var(--lime);
+  --color-lime-soft: var(--lime-soft);
+  --color-amber: var(--amber);
+  --color-amber-soft: var(--amber-soft);
+  --color-coral: var(--coral);
+  --color-coral-soft: var(--coral-soft);
+  --color-neutral-soft: var(--neutral-soft);
+
+  --font-sans: var(--font);
+  --font-display: var(--display);
+  --font-mono: var(--mono);
+
+  --radius-panel: var(--radius);
+  --radius-field: var(--radius-sm);
+}

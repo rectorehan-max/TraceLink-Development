@@ -21,6 +21,7 @@ const ICONS = {
   TIMEOUT: Clock,
   NETWORK_ERROR: WifiOff,
   TOO_MANY_REDIRECTS: Repeat,
+  RATE_LIMITED: Clock,
   DUPLICATE: Copy,
   INVALID: CircleSlash,
   PENDING: Clock,

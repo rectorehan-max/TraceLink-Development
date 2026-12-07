@@ -18,7 +18,12 @@ import Logs from "./pages/Logs";
 import Account from "./pages/Account";
 import Reports from "./pages/Reports";
 import Analytics from "./pages/Analytics";
+import Legal from "./pages/Legal";
 import FreshLinks from "./pages/FreshLinks";
+import AdminUsers from "./pages/AdminUsers";
+import Integrity from "./pages/Integrity";
+import Escalations from "./pages/Escalations";
+import ResetPassword from "./pages/ResetPassword";
 
 import {
   createBatch,
@@ -29,8 +34,8 @@ import {
   signOut,
   startBatchScan,
 } from "./services/api";
-import { PAGE_LABELS, canOpenPage } from "./lib/nav";
-import { clearRoute, navigate, useRoute } from "./lib/route";
+import { PAGE_LABELS, canOpenPage, homePageFor } from "./lib/nav";
+import { clearRoute, navigate, readResetToken, useRoute } from "./lib/route";
 
 import "./App.css";
 
@@ -47,7 +52,7 @@ function App() {
   // The screen and open scan live in the address bar (#/results/13), so
   // refresh, Back/Forward and shared links all work.
   const route = useRoute();
-  const page = PAGE_LABELS[route.page] ? route.page : "overview";
+  const page = PAGE_LABELS[route.page] ? route.page : null;
   const currentJobId = route.jobId;
   const [isScanning, setIsScanning] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
@@ -117,21 +122,18 @@ function App() {
 
   const activeWorkspace = workspaces.find((workspace) => workspace.id === scopeId) || null;
 
-  async function handleStartScan(file, workspace, keyword) {
+  // UC-02 step 1-2: upload and check the file. The batch is stored, not scanned.
+  function handlePrepare(file, workspace, keyword) {
+    return createBatch(file, workspace?.id ?? null, keyword);
+  }
+
+  // UC-02 step 3-4: start the scan of a prepared (or saved) batch.
+  async function handleScanBatch(batchId) {
     setIsScanning(true);
     try {
-      const batch = await createBatch(file, workspace?.id ?? null, keyword);
-      // The upload reply counts usable rows. With none, the scan request would
-      // fail with "No eligible URLs", so explain the file instead.
-      if (batch.validCount === 0) {
-        throw new Error(
-          `None of the ${batch.totalUrls} row${batch.totalUrls === 1 ? "" : "s"} in ${batch.fileName} has a usable URL, ` +
-            "so there's nothing to scan. Check that the URL column holds full addresses such as https://example.com, then upload the file again."
-        );
-      }
       let scan;
       try {
-        scan = await startBatchScan(batch.batchId);
+        scan = await startBatchScan(batchId);
       } catch (err) {
         // The queue can be down after the job is created (503 with a jobId).
         // Open that failed job, which offers Retry, instead of inviting a
@@ -169,26 +171,45 @@ function App() {
     );
   }
 
+  // The emailed reset link (SRS FR-1.4) works whether or not someone is signed in here.
+  if (route.page.startsWith("reset-password")) {
+    return (
+      <ResetPassword
+        token={readResetToken(window.location.hash)}
+        onDone={(notice) => {
+          clearRoute();
+          resetToSignedOut(notice);
+        }}
+      />
+    );
+  }
+
   if (authState === "signed-out") {
+    // The Terms of Use and Privacy Policy open without an account (sign-up links to them).
+    if (route.page === "terms" || route.page === "privacy") return <Legal doc={route.page} standalone />;
     return <SignIn notice={authNotice} onSignedIn={handleSignedIn} />;
   }
 
-  const currentPage = canOpenPage(page, internalRole) ? page : "overview";
+  // A page outside this actor's use cases (or no page) opens their own home.
+  const currentPage = page && canOpenPage(page, internalRole) ? page : homePageFor(internalRole);
 
   function renderPage() {
     switch (currentPage) {
       case "new-scan":
         return (
           <NewScan
-            workspaces={workspaces}
-            defaultWorkspace={activeWorkspace}
+            // Archived workspaces are read-only (SRS FR-2.6), so they can't take a new scan.
+            workspaces={workspaces.filter((workspace) => workspace.status !== "ARCHIVED")}
+            defaultWorkspace={activeWorkspace?.status === "ARCHIVED" ? null : activeWorkspace}
             isScanning={isScanning}
-            onStartScan={handleStartScan}
+            onPrepare={handlePrepare}
+            onScanBatch={handleScanBatch}
+            onViewSaved={() => goTo("history")}
             onManageWorkspaces={() => goTo("workspaces")}
           />
         );
       case "history":
-        return <ScanHistory onOpenJob={openJob} onNewScan={() => goTo("new-scan")} />;
+        return <ScanHistory onOpenJob={openJob} onNewScan={() => goTo("new-scan")} onScanBatch={handleScanBatch} />;
       case "results":
         return (
           <ScanResults
@@ -200,7 +221,7 @@ function App() {
           />
         );
       case "review":
-        return <ManualReview workspaces={workspaces} onOpenJob={openJob} />;
+        return <ManualReview account={account} workspaces={workspaces} onOpenJob={openJob} />;
       case "workspaces":
         return (
           <Workspace
@@ -213,7 +234,7 @@ function App() {
           />
         );
       case "support":
-        return <Support />;
+        return <Support workspaces={workspaces} />;
       case "support-queue":
         return <SupportQueue account={account} />;
       case "health":
@@ -226,12 +247,26 @@ function App() {
             account={account}
             onAccountChange={setAccount}
             onPasswordChanged={() => resetToSignedOut("Password changed. Sign in with your new password.")}
+            onOpenSupport={() => goTo("support")}
+            onAccountClosed={(notice) => {
+              clearRoute();
+              resetToSignedOut(notice);
+            }}
           />
         );
       case "reports":
         return <Reports onNewScan={() => goTo("new-scan")} onOpenJob={openJob} />;
       case "analytics":
-        return <Analytics />;
+        return <Analytics account={account} />;
+      case "terms":
+      case "privacy":
+        return <Legal doc={currentPage} />;
+      case "admin-users":
+        return <AdminUsers account={account} />;
+      case "integrity":
+        return <Integrity />;
+      case "escalations":
+        return <Escalations account={account} />;
       case "logs":
         return <Logs />;
       case "fresh-links":
@@ -275,7 +310,7 @@ function App() {
           page={currentPage}
           activeWorkspace={activeWorkspace}
           onOpenNav={() => setNavOpen(true)}
-          onNewScan={() => goTo("new-scan")}
+          onNewScan={canOpenPage("new-scan", internalRole) ? () => goTo("new-scan") : null}
         />
         <main className="content" id="main" tabIndex={-1}>
           {renderPage()}

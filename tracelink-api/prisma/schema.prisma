@@ -17,6 +17,7 @@ enum AccountStatus {
   ACTIVE
   ARCHIVED
   SUSPENDED
+  DELETED
 }
 
 enum BatchStatus {
@@ -70,6 +71,11 @@ model User {
 
   cacheRecords CacheRecord[] @relation("CacheOwner")
   cacheStaleMarks CacheRecord[] @relation("CacheStaleMarker")
+
+  // SRS FR-1.4, FR-1.6, FR-1.7, FR-8.2 (added 20261207)
+  statusChangedAt   DateTime?            @map("status_changed_at")
+  passwordResets    PasswordResetToken[]
+  escalatedTickets  SupportTicket[]      @relation("SupportEscalator")
 
   @@map("user")
 }
@@ -206,11 +212,23 @@ enum WorkspaceRole {
   MEMBER
 }
 
+enum WorkspaceStatus {
+  ACTIVE
+  ARCHIVED
+}
+
 model Workspace {
   id          Int      @id @default(autoincrement()) @map("workspace_id")
   name        String   @db.VarChar(150)
   createdById Int      @map("created_by_user_id")
   createdAt   DateTime @default(now()) @map("created_at")
+
+  // SRS FR-2.1, FR-2.4, FR-2.6 (added 20261207)
+  description String?         @db.VarChar(1000)
+  teamName    String?         @map("team_name") @db.VarChar(150)
+  status      WorkspaceStatus @default(ACTIVE) @map("workspace_status")
+  archivedAt  DateTime?       @map("archived_at")
+  updatedAt   DateTime        @default(now()) @updatedAt @map("updated_at")
 
   createdBy User              @relation(fields: [createdById], references: [id], onDelete: Restrict)
   members   WorkspaceMember[]
@@ -218,6 +236,7 @@ model Workspace {
 
   @@index([createdById])
   invitations WorkspaceInvite[]
+  supportTickets SupportTicket[]
 
   cacheRecords CacheRecord[] 
 
@@ -300,6 +319,13 @@ enum SupportTicketStatus {
   RESOLVED
 }
 
+enum TicketSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
 model SupportTicket {
   id             Int                 @id @default(autoincrement()) @map("support_ticket_id")
   requesterId    Int                 @map("requester_user_id")
@@ -315,11 +341,44 @@ model SupportTicket {
   requester User  @relation("SupportRequester", fields: [requesterId], references: [id], onDelete: Restrict)
   assignee  User? @relation("SupportAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
 
+  // SRS FR-8.2 escalation (added 20261207). Escalating hands the ticket to
+  // another internal role; it never widens the support account's own access.
+  escalatedToRole InternalRole? @map("escalated_to_role")
+  escalationNote  String?       @map("escalation_note") @db.VarChar(2000)
+  escalatedById   Int?          @map("escalated_by_user_id")
+  escalatedAt     DateTime?     @map("escalated_at")
+  escalatedBy     User?         @relation("SupportEscalator", fields: [escalatedById], references: [id], onDelete: Restrict)
+
+  // SRS FR-8.2 ticket fields (added 20261207): issue type, severity and an
+  // optional workspace the problem concerns.
+  issueType   String         @default("OTHER") @map("issue_type") @db.VarChar(40)
+  severity    TicketSeverity @default(MEDIUM)
+  workspaceId Int?           @map("workspace_id")
+  workspace   Workspace?     @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
   @@index([requesterId, id])
   @@index([assigneeId])
+  @@index([escalatedToRole, status])
   @@map("support_ticket")
 }
 // <---- Support Ticket Models END ---->
+
+// <---- Password Reset Model START ---->
+// SRS FR-1.4 (added 20261207). Only a hash of the emailed token is stored.
+model PasswordResetToken {
+  id        Int       @id @default(autoincrement()) @map("password_reset_id")
+  userId    Int       @map("user_id")
+  tokenHash String    @unique @map("token_hash") @db.VarChar(64)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_token")
+}
+// <---- Password Reset Model END ---->
 
 // <---- Page Analysis Model START ---->
 // Author: Amiel Chavez

@@ -22,7 +22,9 @@ function formatSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function NewScan({ workspaces, defaultWorkspace, isScanning = false, onStartScan, onManageWorkspaces }) {
+// SRS FR-3.5 / FR-4.1 / UC-02 (updated 20261207): upload and check the file,
+// review the batch summary, then start the scan or save the batch for later.
+function NewScan({ workspaces, defaultWorkspace, isScanning = false, onPrepare, onScanBatch, onViewSaved, onManageWorkspaces }) {
   const fileInputRef = useRef(null);
   const errorId = useId();
 
@@ -33,6 +35,9 @@ function NewScan({ workspaces, defaultWorkspace, isScanning = false, onStartScan
   const keywordHintId = useId();
   const [error, setError] = useState("");
   const [isDragging, setIsDragging] = useState(false);
+  const [prepared, setPrepared] = useState(null); // the stored batch, once checked
+  const [preparing, setPreparing] = useState(false);
+  const [savedNotice, setSavedNotice] = useState("");
 
   const workspace = workspaces.find((item) => item.id === scopeId) || null;
 
@@ -59,6 +64,7 @@ function NewScan({ workspaces, defaultWorkspace, isScanning = false, onStartScan
 
   function handleRemoveFile() {
     setSelectedFile(null);
+    setPrepared(null);
     setError("");
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
@@ -69,18 +75,41 @@ function NewScan({ workspaces, defaultWorkspace, isScanning = false, onStartScan
     if (!isScanning) chooseFile(event.dataTransfer.files?.[0]);
   }
 
-  async function handleStartScan() {
+  // Step 1: upload and check the file. The batch is stored either way (UC-02 postcondition 1).
+  async function handlePrepare() {
     if (!selectedFile) {
       setError("Choose a CSV or XLSX file first.");
       return;
     }
+    setError("");
+    setSavedNotice("");
+    setPreparing(true);
+    try {
+      setPrepared(await onPrepare(selectedFile, workspace, keyword));
+    } catch (err) {
+      setError(err.message || "The file couldn't be checked. Try again.");
+    } finally {
+      setPreparing(false);
+    }
+  }
 
+  // Step 2a: scan now.
+  async function handleStartScan() {
     setError("");
     try {
-      await onStartScan(selectedFile, workspace, keyword);
+      await onScanBatch(prepared.batchId);
     } catch (err) {
       setError(err.message || "The scan didn't start. Try again.");
     }
+  }
+
+  // Step 2b: keep the batch and scan it later from Scan history (UC-02 alternative flow 1).
+  function handleSaveForLater() {
+    setSavedNotice(`${prepared.fileName} is saved. Start it any time from Scan history, under Saved for later.`);
+    setPrepared(null);
+    setSelectedFile(null);
+    setKeyword("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
   return (
@@ -235,22 +264,88 @@ function NewScan({ workspaces, defaultWorkspace, isScanning = false, onStartScan
             </p>
           )}
 
-          <div className="form-actions">
-            <button
-              type="button"
-              className="button button-primary button-large"
-              onClick={handleStartScan}
-              disabled={!selectedFile || isScanning}
-            >
-              <Play size={16} aria-hidden="true" />
-              {isScanning ? "Starting scan…" : "Start scan"}
-            </button>
-            <span className="form-actions-note">
-              {selectedFile
-                ? `Saving to ${workspace ? workspace.name : "Personal"}.`
-                : "Choose a file to continue."}
-            </span>
-          </div>
+          {savedNotice && (
+            <p className="banner banner-ok" role="status">
+              {savedNotice}{" "}
+              {onViewSaved && (
+                <button type="button" className="link-button" onClick={onViewSaved}>
+                  Open Scan history
+                </button>
+              )}
+            </p>
+          )}
+
+          {prepared ? (
+            <section className="panel batch-summary" aria-labelledby="summary-heading">
+              <div className="panel-head">
+                <div>
+                  <h2 id="summary-heading">Check the batch</h2>
+                  <p>
+                    {prepared.fileName}, saved to {workspace ? workspace.name : "Personal"}
+                    {keyword.trim() ? `, keyword "${keyword.trim()}"` : ""}.
+                  </p>
+                </div>
+              </div>
+              <dl className="count-grid">
+                <div>
+                  <dt>Rows in file</dt>
+                  <dd>{prepared.totalUrls}</dd>
+                </div>
+                <div>
+                  <dt>Will be checked</dt>
+                  <dd className={prepared.validCount ? "text-ok" : "text-error"}>{prepared.validCount}</dd>
+                </div>
+                <div>
+                  <dt>Invalid</dt>
+                  <dd>{prepared.invalidCount}</dd>
+                </div>
+                <div>
+                  <dt>Repeats</dt>
+                  <dd>{prepared.duplicateCount}</dd>
+                </div>
+              </dl>
+              <div className="panel-body form-stack">
+                {prepared.validCount === 0 ? (
+                  <p className="field-error" role="alert">
+                    None of the rows has a usable URL, so there's nothing to scan. Check that the URL column holds full addresses
+                    such as https://example.com, then choose the corrected file.
+                  </p>
+                ) : (
+                  <p className="muted">
+                    Invalid rows and repeats stay in the results for reference but aren't requested.
+                  </p>
+                )}
+                <div className="button-row">
+                  {prepared.validCount > 0 && (
+                    <>
+                      <button type="button" className="button button-primary button-large" onClick={handleStartScan} disabled={isScanning}>
+                        <Play size={16} aria-hidden="true" />
+                        {isScanning ? "Starting scan…" : `Start scan of ${prepared.validCount} URL${prepared.validCount === 1 ? "" : "s"}`}
+                      </button>
+                      <button type="button" className="button button-secondary" onClick={handleSaveForLater} disabled={isScanning}>
+                        Save for later
+                      </button>
+                    </>
+                  )}
+                  <button type="button" className="button button-ghost" onClick={handleRemoveFile} disabled={isScanning}>
+                    Choose another file
+                  </button>
+                </div>
+              </div>
+            </section>
+          ) : (
+            <div className="form-actions">
+              <button type="button" className="button button-primary button-large" onClick={handlePrepare} disabled={preparing}>
+                <Upload size={16} aria-hidden="true" />
+                {preparing ? "Checking file…" : "Upload and check"}
+              </button>
+              <span className="form-actions-note">
+                {selectedFile
+                  ? `Saving to ${workspace ? workspace.name : "Personal"}. You'll see a summary before anything is scanned.`
+                  : "Choose a file to continue."}
+              </span>
+            </div>
+          )}
         </div>
 
         <aside className="split-side panel" aria-labelledby="format-heading">

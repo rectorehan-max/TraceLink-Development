@@ -1,6 +1,8 @@
 import { useId } from "react";
 
-import { ChevronsUpDown, Link2, LogOut, X } from "lucide-react";
+import { ChevronsUpDown, LogOut, ScrollText, ShieldCheck, X } from "lucide-react";
+
+import BrandMark from "./BrandMark";
 
 import { NAV_GROUPS, canOpenPage } from "../lib/nav";
 
@@ -27,7 +29,7 @@ function Sidebar({
       <div className="sidebar-top">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true">
-            <Link2 size={18} strokeWidth={2.4} />
+            <BrandMark />
           </span>
           <span className="brand-copy">
             <strong>TraceLink</strong>
@@ -55,6 +57,7 @@ function Sidebar({
               {workspaces.map((workspace) => (
                 <option key={workspace.id} value={workspace.id}>
                   {workspace.name}
+                  {workspace.status === "ARCHIVED" ? " (archived)" : ""}
                 </option>
               ))}
             </select>
@@ -116,6 +119,25 @@ function Sidebar({
           <LogOut size={17} />
         </button>
       </div>
+
+      {/* Terms and privacy stay one click away from every screen. */}
+      <nav className="sidebar-legal" aria-label="Legal">
+        {[
+          { id: "terms", label: "Terms of Use", icon: ScrollText },
+          { id: "privacy", label: "Privacy Policy", icon: ShieldCheck },
+        ].map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            className={`legal-button${page === id ? " is-active" : ""}`}
+            aria-current={page === id ? "page" : undefined}
+            onClick={() => onNavigate(id)}
+          >
+            <Icon size={14} aria-hidden="true" />
+            {label}
+          </button>
+        ))}
+      </nav>
     </aside>
   );
 }

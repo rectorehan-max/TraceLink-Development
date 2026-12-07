@@ -488,7 +488,7 @@ function AssignSection({ resultId, workspaces }) {
         </p>
       )}
       <div className="button-row">
-        <button type="button" className="button button-secondary" disabled={busy || !chosen} onClick={() => run("assign")}>
+        <button type="button" className="button button-secondary" disabled={busy} onClick={() => run("assign")}>
           Assign
         </button>
         <button type="button" className="button button-ghost" disabled={busy} onClick={() => run("unassign")}>

@@ -9,7 +9,10 @@ import { useSyncExternalStore } from "react";
 let lastJobId = null; // so "Scan results" in the menu reopens the last scan
 
 export function parseRoute(hash) {
-  const [page = "overview", id] = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  // Emailed links add a query (#/workspaces?invite=..., #/reset-password?token=...);
+  // it never changes which page opens.
+  const path = hash.replace(/^#\/?/, "").split("?")[0];
+  const [page = "overview", id] = path.split("/").filter(Boolean);
   const jobId = page === "results" && /^[1-9][0-9]{0,9}$/.test(id ?? "") ? Number(id) : null;
   if (jobId) lastJobId = jobId;
   return { page, jobId };
@@ -33,6 +36,23 @@ export function navigate(page, jobId = null) {
 }
 
 // After a deliberate sign-out the next person starts at Overview.
+// A 43-character code from an emailed link's query, or "".
+function readCode(hash, name) {
+  const query = hash.split("?")[1] ?? "";
+  const code = new URLSearchParams(query).get(name) ?? "";
+  return /^[A-Za-z0-9_-]{43}$/.test(code) ? code : "";
+}
+
+// The emailed password-reset link is #/reset-password?token=... (SRS FR-1.4).
+export function readResetToken(hash) {
+  return readCode(hash, "token");
+}
+
+// The emailed workspace invitation is #/workspaces?invite=... (SRS FR-2.2).
+export function readInviteCode(hash) {
+  return readCode(hash, "invite");
+}
+
 export function clearRoute() {
   lastJobId = null;
   window.history.replaceState(null, "", window.location.pathname + window.location.search);

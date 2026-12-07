@@ -9,6 +9,7 @@ const { createHash } = require("node:crypto");
 const { firstInWindow, logEvent } = require("./lib/logger");
 const prisma = require("./lib/prisma");
 const { loadCachedOutcome, isHtml } = require("./lib/scanCache");
+const { blockedReason } = require("./lib/urlGuard");
 
 const connection = new IORedis(process.env.REDIS_URL, {
   maxRetriesPerRequest: null,
@@ -24,6 +25,7 @@ function classifyStatus(status) {
   if (status >= 200 && status < 300) return "OPERATIONAL";
   if (status === 401 || status === 403) return "RESTRICTED";
   if (status === 404) return "BROKEN";
+  if (status === 429) return "RATE_LIMITED"; // SRS FR-4.4 (added 20261207)
   if (status >= 400 && status < 500) return "CLIENT_ERROR";
   if (status >= 500) return "SERVER_ERROR";
   return "UNKNOWN";
@@ -67,6 +69,21 @@ async function checkUrl(url) {
 
   try {
     while (redirectCount <= MAX_REDIRECTS) {
+      // SRS S10: never request private or local addresses, including redirect targets.
+      const blocked = await blockedReason(currentUrl);
+      if (blocked) {
+        clearTimeout(timeout);
+        return {
+          httpStatus: null,
+          statusLabel: "RESTRICTED",
+          finalUrl: currentUrl,
+          redirectCount,
+          errorType: "PRIVATE_ADDRESS_BLOCKED",
+          errorDetail: blocked,
+          responseTimeMs: Date.now() - startedAt,
+          contentType: null,
+        };
+      }
       const response = await fetch(currentUrl, {
         redirect: "manual",
         signal: controller.signal,
@@ -334,6 +351,30 @@ worker.on("error", (err) => {
     });
   }
 });
+
+// <---- Worker Heartbeat START ---->
+// Created date: 20261207
+// SRS FR-8.7: each worker refreshes a short-lived Redis key so System health
+// can show which workers are alive. A worker that stops simply expires.
+const HEARTBEAT_MS = 10 * 1000;
+const workerStartedAt = new Date().toISOString();
+let tasksDone = 0;
+worker.on("completed", () => { tasksDone += 1; });
+async function beat() {
+  try {
+    await connection.set(
+      `tracelink:worker:${WORKER_ID}`,
+      JSON.stringify({ id: WORKER_ID, startedAt: workerStartedAt, lastSeen: new Date().toISOString(), tasksDone, concurrency: 5 }),
+      "EX",
+      Math.ceil((HEARTBEAT_MS * 3) / 1000),
+    );
+  } catch (error) {
+    console.error("Heartbeat failed:", error.message);
+  }
+}
+beat();
+setInterval(beat, HEARTBEAT_MS).unref();
+// <---- Worker Heartbeat END ---->
 
 console.log("Worker Service listening for jobs...");
 logEvent("system_events", {

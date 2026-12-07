@@ -94,9 +94,11 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
       if (workspaceId !== null) {
         const member = await tx.workspaceMember.findUnique({
           where: { workspaceId_userId: { workspaceId, userId } },
-          select: { userId: true },
+          select: { userId: true, workspace: { select: { status: true } } },
         });
         if (!member) return null;
+        // SRS FR-2.6: an archived workspace is read-only (added 20261207).
+        if (member.workspace.status === "ARCHIVED") return { archived: true };
       }
 
       const created = await tx.urlBatch.create({
@@ -152,6 +154,7 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
   );
 
   if (!batch) return res.status(404).json({ error: "Workspace not found" });
+  if (batch.archived) return res.status(409).json({ error: "This workspace is archived and read-only. Save the scan to Personal or restore the workspace." });
 
   return res.status(201).json({
     batchId: batch.id,
@@ -165,5 +168,41 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
     duplicateCount,
   });
 });
+
+// <---- Saved Batches START ---->
+// Created date: 20261207
+// SRS FR-4.1 / UC-02 alternative flow 1: a prepared batch can be kept without
+// scanning. GET /api/batches/saved lists the caller's personal batches and the
+// batches of their workspaces that have never been scanned, newest first.
+router.get("/batches/saved", requireAccount, async (_req, res) => {
+  const userId = res.locals.account.id;
+  const batches = await prisma.urlBatch.findMany({
+    where: {
+      scanJobs: { none: {} },
+      validCount: { gt: 0 }, // a batch with no usable URL can't be scanned
+      OR: [
+        { workspaceId: null, uploadedByUserId: userId },
+        { workspace: { members: { some: { userId } } } },
+      ],
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 50,
+    select: {
+      id: true,
+      batchName: true,
+      sourceFilename: true,
+      totalRows: true,
+      validCount: true,
+      invalidCount: true,
+      duplicateCount: true,
+      targetKeyword: true,
+      createdAt: true,
+      uploadedByUserId: true,
+      workspace: { select: { id: true, name: true, status: true } },
+    },
+  });
+  return res.json({ batches });
+});
+// <---- Saved Batches END ---->
 
 module.exports = router;

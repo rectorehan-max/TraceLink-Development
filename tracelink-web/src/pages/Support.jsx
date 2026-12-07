@@ -5,7 +5,7 @@ import { CircleAlert, LifeBuoy, LoaderCircle } from "lucide-react";
 import EmptyState from "../components/EmptyState";
 import PageHeader from "../components/PageHeader";
 import { createTicket, listMyTickets } from "../services/api";
-import { TICKET_STATUS } from "../lib/status";
+import { TICKET_ISSUE_TYPES, TICKET_SEVERITIES, TICKET_STATUS } from "../lib/status";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -15,11 +15,17 @@ export function TicketStatus({ status }) {
 }
 
 // Requester view: raise a ticket and follow the ones you've raised.
-function Support() {
+function Support({ workspaces = [] }) {
   const subjectId = useId();
   const descriptionId = useId();
+  const issueId = useId();
+  const severityId = useId();
+  const workspaceFieldId = useId();
   const [subject, setSubject] = useState("");
   const [description, setDescription] = useState("");
+  const [issueType, setIssueType] = useState("OTHER");
+  const [severity, setSeverity] = useState("MEDIUM");
+  const [workspaceId, setWorkspaceId] = useState("");
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
@@ -65,10 +71,18 @@ function Support() {
     setFormError("");
     setNotice("");
     try {
-      const { ticket } = await createTicket(subject.trim(), description.trim());
-      setTickets((current) => [ticket, ...(current ?? [])]);
+      const { ticket } = await createTicket(subject.trim(), description.trim(), {
+        issueType,
+        severity,
+        workspaceId: workspaceId ? Number(workspaceId) : null,
+      });
+      const workspace = workspaces.find((item) => String(item.id) === workspaceId);
+      setTickets((current) => [{ ...ticket, workspace: workspace ? { id: workspace.id, name: workspace.name } : null }, ...(current ?? [])]);
       setSubject("");
       setDescription("");
+      setIssueType("OTHER");
+      setSeverity("MEDIUM");
+      setWorkspaceId("");
       setNotice(`Ticket ${ticket.id} sent. Support will reply here.`);
     } catch (err) {
       setFormError(err.message);
@@ -136,6 +150,40 @@ function Support() {
           </div>
           <form className="panel-body form-stack" onSubmit={handleSubmit} noValidate>
             <div className="field">
+              <label htmlFor={issueId}>What is it about?</label>
+              <select id={issueId} value={issueType} onChange={(event) => setIssueType(event.target.value)}>
+                {Object.entries(TICKET_ISSUE_TYPES).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor={severityId}>How much is it blocking you?</label>
+              <select id={severityId} value={severity} onChange={(event) => setSeverity(event.target.value)}>
+                <option value="LOW">Low: a question or small issue</option>
+                <option value="MEDIUM">Medium: slows my work down</option>
+                <option value="HIGH">High: I can't finish a task</option>
+                <option value="CRITICAL">Critical: TraceLink is unusable or data is at risk</option>
+              </select>
+            </div>
+            {workspaces.length > 0 && (
+              <div className="field">
+                <label htmlFor={workspaceFieldId}>
+                  Workspace <span className="muted">(optional)</span>
+                </label>
+                <select id={workspaceFieldId} value={workspaceId} onChange={(event) => setWorkspaceId(event.target.value)}>
+                  <option value="">Not about a workspace</option>
+                  {workspaces.map((workspace) => (
+                    <option key={workspace.id} value={workspace.id}>
+                      {workspace.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="field">
               <label htmlFor={subjectId}>Subject</label>
               <input id={subjectId} type="text" maxLength={150} value={subject} onChange={(event) => setSubject(event.target.value)} />
             </div>
@@ -178,8 +226,19 @@ export function TicketItem({ ticket, open, onToggle, children }) {
           <small>
             Ticket {ticket.id}, opened {dateTime.format(new Date(ticket.createdAt))}
           </small>
+          <small className="block text-xs text-muted">
+            {TICKET_ISSUE_TYPES[ticket.issueType] ?? "Something else"}
+            {ticket.workspace?.name ? ` · ${ticket.workspace.name}` : ""}
+          </small>
         </span>
-        <TicketStatus status={ticket.status} />
+        <span className="flex flex-wrap items-center justify-end gap-1.5">
+          {ticket.severity && (
+            <span className={`pill tone-${TICKET_SEVERITIES[ticket.severity]?.tone ?? "neutral"}`}>
+              {TICKET_SEVERITIES[ticket.severity]?.label ?? ticket.severity}
+            </span>
+          )}
+          <TicketStatus status={ticket.status} />
+        </span>
       </button>
       {open && (
         <div className="ticket-body">

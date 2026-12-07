@@ -16,6 +16,8 @@ export const STATUS_META = {
   // The API's fallback when a result has no technical status; also a valid override.
   UNKNOWN: { label: "Unknown result", tone: "warn" },
   TOO_MANY_REDIRECTS: { label: "Redirect loop", tone: "warn" },
+  // HTTP 429 after three attempts (SRS FR-4.4, added 20261207).
+  RATE_LIMITED: { label: "Rate-limited", tone: "warn" },
   INVALID: { label: "Invalid URL", tone: "neutral" },
   DUPLICATE: { label: "Duplicate", tone: "neutral" },
   PENDING: { label: "Waiting", tone: "pending" },
@@ -58,6 +60,22 @@ export const JOB_STATUS = {
   FAILED: { label: "Failed", tone: "error" },
 };
 
+// Support ticket fields (SRS FR-8.2, added 20261207; mirrors routes/support.js).
+export const TICKET_ISSUE_TYPES = {
+  SCAN_PROBLEM: "Scan problem",
+  RESULTS_REPORTS: "Results or reports",
+  ACCOUNT_ACCESS: "Account or sign-in",
+  WORKSPACE: "Workspace",
+  DATA_PRIVACY: "Data or privacy request",
+  OTHER: "Something else",
+};
+export const TICKET_SEVERITIES = {
+  LOW: { label: "Low", tone: "neutral" },
+  MEDIUM: { label: "Medium", tone: "pending" },
+  HIGH: { label: "High", tone: "warn" },
+  CRITICAL: { label: "Critical", tone: "error" },
+};
+
 // Statuses a reviewer may set when overriding a result (mirrors the API).
 export const OVERRIDE_STATUSES = [
   "OPERATIONAL",
@@ -66,6 +84,7 @@ export const OVERRIDE_STATUSES = [
   "CLIENT_ERROR",
   "SERVER_ERROR",
   "TOO_MANY_REDIRECTS",
+  "RATE_LIMITED",
   "TIMEOUT",
   "NETWORK_ERROR",
   "UNKNOWN",

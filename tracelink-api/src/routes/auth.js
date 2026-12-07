@@ -216,4 +216,193 @@ router.patch("/auth/me/password", requireAccount, async (req, res) => {
 // <---- Account Profile and Password END ---->
 
 
+// <---- Account Archive and Delete START ---->
+// Created date: 20261207
+// SRS FR-1.6, FR-1.7, S8: both need the current password as confirmation.
+// The retention policy is [TO CONFIRM] in the SRS, so deletion anonymizes the
+// account and removes the person's own data, while shared workspace records
+// (reviews, tickets, scans saved to a workspace) keep an anonymous author.
+async function confirmWithPassword(req, res, action) {
+  const password = req.body?.password;
+  if (typeof password !== "string" || password.length < 12 || password.length > 128) {
+    res.status(400).json({ error: "Enter your current password to confirm" });
+    return null;
+  }
+  const userId = res.locals.account.id;
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
+  if (!await verifyPassword(password, user?.passwordHash)) {
+    logSecurity(req, res, {
+      event_type: `${action}_FAILED`,
+      severity: "WARNING",
+      action,
+      status: "FAILURE",
+      reason: "CURRENT_PASSWORD_INCORRECT",
+    });
+    res.status(401).json({ error: "Current password is incorrect" });
+    return null;
+  }
+  return userId;
+}
+
+// Workspaces this person owns that still have other members. Ownership must be
+// transferred (UC-06) before the account can be deleted.
+async function ownedWorkspacesWithMembers(userId) {
+  const owned = await prisma.workspaceMember.findMany({
+    where: { userId, role: "OWNER" },
+    select: { workspace: { select: { id: true, name: true, _count: { select: { members: true } } } } },
+  });
+  return owned.map(({ workspace }) => workspace).filter((workspace) => workspace._count.members > 1);
+}
+
+router.post("/auth/me/archive", requireAccount, async (req, res) => {
+  const userId = await confirmWithPassword(req, res, "ARCHIVE_ACCOUNT");
+  if (!userId) return undefined;
+
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: userId }, data: { accountStatus: "ARCHIVED", statusChangedAt: new Date() } }),
+    prisma.accountSession.deleteMany({ where: { userId } }),
+    prisma.passwordResetToken.deleteMany({ where: { userId } }),
+  ]);
+  logSecurity(req, res, { event_type: "ACCOUNT_ARCHIVED", action: "ARCHIVE_ACCOUNT", metadata: { sessions_ended: true } });
+  return res.sendStatus(204);
+});
+
+router.delete("/auth/me", requireAccount, async (req, res) => {
+  if (req.body?.confirm !== "DELETE") {
+    return res.status(400).json({ error: "Type DELETE to confirm" });
+  }
+  const userId = await confirmWithPassword(req, res, "DELETE_ACCOUNT");
+  if (!userId) return undefined;
+
+  const blocking = await ownedWorkspacesWithMembers(userId);
+  if (blocking.length) {
+    logSecurity(req, res, {
+      event_type: "DELETE_ACCOUNT_BLOCKED",
+      severity: "WARNING",
+      action: "DELETE_ACCOUNT",
+      status: "DENIED",
+      reason: "OWNS_WORKSPACE_WITH_MEMBERS",
+      metadata: { workspace_ids: blocking.map((workspace) => workspace.id) },
+    });
+    return res.status(409).json({
+      error: "Transfer ownership of your shared workspaces first",
+      workspaces: blocking.map(({ id, name }) => ({ id, name })),
+    });
+  }
+
+  await prisma.$transaction(async (tx) => {
+    // Workspaces owned alone go with the account, together with their scans.
+    const solo = await tx.workspaceMember.findMany({ where: { userId, role: "OWNER" }, select: { workspaceId: true } });
+    const soloIds = solo.map((row) => row.workspaceId);
+    if (soloIds.length) {
+      await tx.urlBatch.deleteMany({ where: { workspaceId: { in: soloIds } } });
+      await tx.workspace.deleteMany({ where: { id: { in: soloIds } } });
+    }
+    await tx.urlBatch.deleteMany({ where: { uploadedByUserId: userId, workspaceId: null } });
+    await tx.reviewAssignment.deleteMany({ where: { assigneeId: userId } });
+    await tx.workspaceMember.deleteMany({ where: { userId } });
+    await tx.workspaceInvite.deleteMany({ where: { inviteeId: userId } });
+    await tx.accountSession.deleteMany({ where: { userId } });
+    await tx.passwordResetToken.deleteMany({ where: { userId } });
+    await tx.user.update({
+      where: { id: userId },
+      data: {
+        fullName: "Deleted account",
+        email: `deleted-${userId}@deleted.invalid`,
+        passwordHash: "deleted",
+        emailVerifiedAt: null,
+        accountStatus: "DELETED",
+        statusChangedAt: new Date(),
+      },
+    });
+  });
+  logSecurity(req, res, { event_type: "ACCOUNT_DELETED", action: "DELETE_ACCOUNT", metadata: { anonymized: true } });
+  return res.sendStatus(204);
+});
+// <---- Account Archive and Delete END ---->
+
+
+// <---- Password Reset START ---->
+// Created date: 20261207
+// SRS FR-1.4: an emailed link that works once, for 30 minutes. The response is
+// the same whether or not the email has an account, so it cannot be used to
+// find out who is registered.
+const resetLifetimeMs = 30 * 60 * 1000;
+const { sendMail, webLink } = require("../lib/mailer");
+const { firstInWindow } = require("../lib/logger");
+
+router.post("/auth/password-reset/request", async (req, res) => {
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+  if (!email || email.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: "Enter a valid email address" });
+  }
+
+  const fingerprint = emailFingerprint(email);
+  // One email per address every 2 minutes; extra requests get the same answer.
+  if (firstInWindow(`reset:${fingerprint}`, 2 * 60 * 1000)) {
+    const user = await prisma.user.findFirst({ where: { email, accountStatus: "ACTIVE" }, select: { id: true, fullName: true } });
+    if (user) {
+      const token = randomBytes(32).toString("base64url");
+      await prisma.$transaction([
+        prisma.passwordResetToken.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: new Date() } }),
+        prisma.passwordResetToken.create({
+          data: { userId: user.id, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + resetLifetimeMs) },
+        }),
+      ]);
+      await sendMail({
+        to: email,
+        kind: "PASSWORD_RESET",
+        subject: "Reset your TraceLink password",
+        text: `Hello ${user.fullName},\n\nUse this link within 30 minutes to choose a new password:\n${webLink(`/reset-password?token=${token}`)}\n\nIf you didn't ask for this, ignore this email; your password stays the same.`,
+      });
+    }
+    logSecurity(req, res, {
+      event_type: "PASSWORD_RESET_REQUESTED",
+      action: "REQUEST_PASSWORD_RESET",
+      actor_user_id: user?.id,
+      status: user ? "SUCCESS" : "IGNORED",
+      metadata: { email_fingerprint: fingerprint },
+    });
+  }
+  return res.status(202).json({ message: "If an account uses this email, a reset link is on its way." });
+});
+
+router.post("/auth/password-reset/confirm", async (req, res) => {
+  const { token, newPassword } = req.body ?? {};
+  if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token) ||
+      typeof newPassword !== "string" || newPassword.length < 12 || newPassword.length > 128) {
+    return res.status(400).json({ error: "Provide the reset link's token and a password of 12 to 128 characters" });
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+  const userId = await prisma.$transaction(async (tx) => {
+    const now = new Date();
+    const reset = await tx.passwordResetToken.findFirst({
+      where: { tokenHash: hashToken(token), usedAt: null, expiresAt: { gt: now }, user: { accountStatus: "ACTIVE" } },
+      select: { id: true, userId: true },
+    });
+    if (!reset) return null;
+    const { count } = await tx.passwordResetToken.updateMany({ where: { id: reset.id, usedAt: null }, data: { usedAt: now } });
+    if (!count) return null;
+    await tx.user.update({ where: { id: reset.userId }, data: { passwordHash } });
+    await tx.accountSession.deleteMany({ where: { userId: reset.userId } });
+    return reset.userId;
+  });
+
+  if (!userId) {
+    logSecurity(req, res, {
+      event_type: "PASSWORD_RESET_FAILED",
+      severity: "WARNING",
+      action: "RESET_PASSWORD",
+      status: "FAILURE",
+      reason: "INVALID_OR_EXPIRED_LINK",
+    });
+    return res.status(400).json({ error: "This reset link is invalid or has expired. Ask for a new one." });
+  }
+  logSecurity(req, res, { event_type: "PASSWORD_RESET", action: "RESET_PASSWORD", actor_user_id: userId, metadata: { sessions_ended: true } });
+  return res.sendStatus(204);
+});
+// <---- Password Reset END ---->
+
+
 module.exports = router;

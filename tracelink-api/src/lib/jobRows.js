@@ -44,13 +44,27 @@ function parseList(value) {
     .filter(Boolean);
 }
 
-// Parses ?status=A,B&finding=C&q=text from the query string.
+// Parses ?status=A,B&finding=C&ai=RELEVANCE:RELEVANT&q=text from the query string.
+// ai (SRS FR-7.2, added 20261207) takes FIELD:VALUE pairs, where FIELD is
+// RELEVANCE, QUALITY, ALIGNMENT, SPAM or EVALUATION (COMPLETED, FAILED, NONE).
 function parseFilters(query) {
   return {
     status: parseList(query.status),
     finding: parseList(query.finding),
+    ai: parseList(query.ai).filter((token) => /^(RELEVANCE|QUALITY|ALIGNMENT|SPAM|EVALUATION):[A-Z_]+$/.test(token)),
     q: String(query.q || "").trim().toLowerCase(),
   };
+}
+
+// The FIELD:VALUE tokens that describe one row's AI evaluation.
+function aiTokens(ai) {
+  if (!ai) return ["EVALUATION:NONE"];
+  const tokens = [`EVALUATION:${ai.evaluationStatus}`];
+  if (ai.relevance) tokens.push(`RELEVANCE:${ai.relevance}`);
+  if (ai.quality) tokens.push(`QUALITY:${ai.quality}`);
+  if (ai.keywordAlignment) tokens.push(`ALIGNMENT:${ai.keywordAlignment}`);
+  if (ai.spamSignals) tokens.push(`SPAM:${ai.spamSignals}`);
+  return tokens;
 }
 
 // Returns { job, rows, summary } or null when the job does not exist.
@@ -61,7 +75,7 @@ function parseFilters(query) {
 //
 // options.full = true adds the long fields (text excerpt, content fingerprint).
 // The results screen refreshes every second, so it leaves them out.
-async function getJobRows(jobId, filters = { status: [], finding: [], q: "" }, options = {}) {
+async function getJobRows(jobId, filters = { status: [], finding: [], ai: [], q: "" }, options = {}) {
   const job = await prisma.scanJob.findUnique({
     where: { id: jobId },
     include: {
@@ -73,7 +87,15 @@ async function getJobRows(jobId, filters = { status: [], finding: [], q: "" }, o
               results: {
                 where: { scanJobId: jobId },
                 take: 1,
-                include: { pageAnalysis: true },
+                include: {
+                  pageAnalysis: {
+                    include: {
+                      aiEvaluation: {
+                        select: { evaluationStatus: true, relevance: true, quality: true, keywordAlignment: true, spamSignals: true },
+                      },
+                    },
+                  },
+                },
               },
             },
           },
@@ -119,6 +141,8 @@ async function getJobRows(jobId, filters = { status: [], finding: [], q: "" }, o
       linkCount: pa?.linkCount ?? null,
       formCount: pa?.formCount ?? null,
       findings: findingsFor(pa),
+      // AI evaluation labels (null when the page wasn't evaluated)
+      ai: pa?.aiEvaluation ?? null,
     };
 
     if (options.full) {
@@ -130,9 +154,12 @@ async function getJobRows(jobId, filters = { status: [], finding: [], q: "" }, o
 
   const byStatus = {};
   const findings = {};
+  const ai = {};
   for (const r of allRows) {
     byStatus[r.status] = (byStatus[r.status] || 0) + 1;
     for (const f of r.findings) findings[f] = (findings[f] || 0) + 1;
+    // Only rows that were actually checked count toward the AI breakdown.
+    if (r.checkedAt) for (const t of aiTokens(r.ai)) ai[t] = (ai[t] || 0) + 1;
   }
 
   const summary = {
@@ -144,11 +171,17 @@ async function getJobRows(jobId, filters = { status: [], finding: [], q: "" }, o
     analyzedCount: allRows.filter((r) => r.analysisStatus).length,
     byStatus,
     findings,
+    ai,
   };
 
   const rows = allRows.filter((r) => {
     if (filters.status.length && !filters.status.includes(r.status)) return false;
     if (filters.finding.length && !r.findings.some((f) => filters.finding.includes(f))) return false;
+    if (filters.ai?.length) {
+      if (!r.checkedAt) return false;
+      const tokens = aiTokens(r.ai);
+      if (!filters.ai.some((t) => tokens.includes(t))) return false;
+    }
     if (filters.q) {
       const haystack = [r.originalUrl, r.normalizedUrl, r.finalUrl, r.pageTitle]
         .filter(Boolean)

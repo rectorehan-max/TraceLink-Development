@@ -178,9 +178,13 @@ router.post("/batches/:batchId/scan", requireAccount, async (req, res) => {
       id: batchId,
       OR: [{ workspaceId: null, uploadedByUserId: userId }, workspaceBatchAccess(userId)],
     },
-    include: { urls: { where: { isProcessable: true } } },
+    include: { urls: { where: { isProcessable: true } }, workspace: { select: { status: true } } },
   });
   if (!batch) return res.status(404).json({ error: "Batch not found" });
+  // SRS FR-2.6: an archived workspace is read-only (added 20261207).
+  if (batch.workspace?.status === "ARCHIVED") {
+    return res.status(409).json({ error: "This workspace is archived and read-only. Restore it to scan." });
+  }
   if (!batch.urls.length) return res.status(400).json({ error: "No eligible URLs to scan in this batch" });
 
   const job = await prisma.$transaction((tx) => createProcessingJob(tx, batch, userId));
@@ -191,6 +195,13 @@ router.post("/jobs/:jobId/retry", requireAccount, requireAccessibleJob, async (_
   const source = res.locals.scanJob;
   const userId = res.locals.account.id;
   if (source.scanStatus !== "FAILED") return res.status(409).json({ error: "Only failed scans can be retried" });
+  const sourceBatch = await prisma.urlBatch.findUnique({
+    where: { id: source.urlBatchId },
+    select: { workspace: { select: { status: true } } },
+  });
+  if (sourceBatch?.workspace?.status === "ARCHIVED") {
+    return res.status(409).json({ error: "This workspace is archived and read-only. Restore it to retry." });
+  }
 
   const retry = await prisma.$transaction(async (tx) => {
     // Serialize duplicate requests with job creation and completion for this batch.
@@ -494,7 +505,7 @@ router.get("/jobs/:jobId/export", requireAccount, requireAccessibleJob, async (r
 // Modified by: Amiel Chavez
 // Modified date: 20261122
 const overrideStatuses = [
-  "OPERATIONAL", "RESTRICTED", "BROKEN", "CLIENT_ERROR", "SERVER_ERROR",
+  "OPERATIONAL", "RESTRICTED", "BROKEN", "CLIENT_ERROR", "SERVER_ERROR", "RATE_LIMITED",
   "TOO_MANY_REDIRECTS", "TIMEOUT", "NETWORK_ERROR", "UNKNOWN",
 ];
 
