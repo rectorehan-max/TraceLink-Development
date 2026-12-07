@@ -1,0 +1,61 @@
+Testing 12/7/26 Conducted by Kurt Biñas
+Initial Checks:
+- Terms and Conditions and Privacy Policy needs to be discussed as the project goes along
+- Guardrails are now in effect in the Create Account side
+- There is also a condition regarding the user's agreement to the Terms of Use and Privacy Policy
+- (TBD) Once a SEO Specialist makes a workspace, on that specific space, he shall not have the ability to be able to initiate batch scans, only monitor the results as he is now a Workspace Manager, but he does still have the ability to initiate batch scan on his personal dashboard
+- Workspace Owner shall not have the ability to initiate batch scans, as per the UCD
+- Possibly a bug, but the fresh links are not reflected anymore
+- Ticketing works fine
+- Still no IAM role for System Admin, Platform Operators do not have the ability to request for JIT elevation
+- No Ability for the IT support staff to escalate tickets
+- Analytics for every actor is incomplete/lacking
+
+Comparing Web App to UCFD
+UC-01: Manage Account
+Actor:
+- No Archive or Delete Account options or request function
+- No Password reset nor 2FA and MFA confirmations 
+System:
+- No password reset option, consequentially, no password link recieved
+- No Archive nor Delete options, so system has nothing to do with this currently
+
+UC-02: Manage Batch URLs
+Actor:
+- Functional and Done
+System:
+- No AI evaluation (still testing)
+
+UC-03: Monitor Scan Jobs
+Actor:
+- FOA 4 states: "Clicks Refresh while the job is still running." (Up for revision)
+System:
+- Achieved and Done
+
+UC-04: Inspect Scan Jobs
+Actor:
+- No option to request a refresh/retry for  stale, failed, or unsuitable cached data where authorized. 
+System:
+- This: "Keeps fresh reusable cached data eligible for reuse; marks stale, failed, or unsuitable data as requiring revalidation." is not seen/reflected
+- Since there are no request options, no checking of requests for the system to do for now.
+
+UC-05: Review Scan Results and Reports
+Actor:
+- No request for a refresh for a stale result, althought the manual decision/override does exist (Up for revision)
+System:
+- No request for a refresh so queuing is obsolete (Up for Revision)
+
+UC-06: Manage Workspace
+Actor:
+- According to UCFD, Only invitation confirmation is mentioned for adding a member, but on the web app, you can also directly add a member by finding the account ID without confirmation from the user's end
+- Editing Workspace only contains its name, members and their roles but on the UCFD, you can edit its details and settings (details and settings are too broad)
+- No Archive and Delete Workspace functions
+System:
+- No notification system yet
+- Since no archiving and deleting functions yet, nothing is to be done by the system for this currently
+
+UC-07: Monitor and Manage System Operations
+Actors:
+- No Task Escalation function
+System:
+- Achieved and Done
