@@ -1,68 +1,306 @@
-import {
-  AlertCircle,
-  CheckCircle2,
-  Clock,
-  Headphones,
-} from "lucide-react";
+import { useEffect, useId, useState } from "react";
 
-function SupportQueue() {
+import { CircleAlert, Inbox, LoaderCircle, RefreshCw } from "lucide-react";
+
+import EmptyState from "../components/EmptyState";
+import PageHeader from "../components/PageHeader";
+import { assignTicket, escalateTicket, listSupportQueue, resolveTicket } from "../services/api";
+
+const ESCALATION_ROLES = { ADMIN: "System Administrators", OPERATOR: "Platform Operators" };
+import { TicketItem } from "./Support";
+
+const REFRESH_MS = 30000;
+const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+
+// Internal support staff: every ticket from every account, newest first, with
+// assign and resolve. Refreshes on its own so new tickets show up without a reload.
+function SupportQueue({ account }) {
+  const [tickets, setTickets] = useState(null);
+  const [nextBeforeId, setNextBeforeId] = useState(null);
+  const [error, setError] = useState(null);
+  const [openId, setOpenId] = useState(null);
+  const [reload, setReload] = useState(0);
+  const [updatedAt, setUpdatedAt] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    listSupportQueue()
+      .then((data) => {
+        if (cancelled) return;
+        setTickets(data.tickets);
+        setNextBeforeId(data.nextBeforeId);
+        setError(null);
+        setUpdatedAt(new Date());
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setRefreshing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reload]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setReload((count) => count + 1), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, []);
+
+  async function loadMore() {
+    try {
+      const data = await listSupportQueue(nextBeforeId);
+      setTickets((current) => [...current, ...data.tickets]);
+      setNextBeforeId(data.nextBeforeId);
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  function replace(updated) {
+    setTickets((current) => current.map((ticket) => (ticket.id === updated.id ? updated : ticket)));
+  }
+
+  const counts = (tickets ?? []).reduce((acc, ticket) => ({ ...acc, [ticket.status]: (acc[ticket.status] ?? 0) + 1 }), {});
+
   return (
-    <div className="content-wrap">
-      <section className="page-heading">
-        <div>
-          <span className="section-kicker">OPERATIONS</span>
-          <h1>Support Queue</h1>
-          <p>Monitor scan issues and operational concerns.</p>
-        </div>
-      </section>
+    <div className="page">
+      <PageHeader
+        title="Support queue"
+        actions={
+          <button
+            type="button"
+            className="button button-secondary"
+            disabled={refreshing}
+            onClick={() => {
+              setRefreshing(true);
+              setReload((count) => count + 1);
+            }}
+          >
+            <RefreshCw size={15} aria-hidden="true" className={refreshing ? "spin" : undefined} />
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </button>
+        }
+      >
+        Tickets from every TraceLink account. Assign one to a support account, then resolve it with a note the requester can read.
+        {updatedAt && <span className="queue-updated"> Updated {timeFormat.format(updatedAt)}; refreshes every 30 seconds.</span>}
+      </PageHeader>
 
-      <section className="stats-grid">
-        <div className="metric-card">
-          <div className="metric-top">
-            <span>Pending</span>
-            <span className="metric-icon amber"><Clock size={16} /></span>
-          </div>
-          <div className="metric-value">0</div>
-          <div className="metric-detail">Pending support items</div>
-        </div>
-
-        <div className="metric-card">
-          <div className="metric-top">
-            <span>Open Issues</span>
-            <span className="metric-icon coral"><AlertCircle size={16} /></span>
-          </div>
-          <div className="metric-value">0</div>
-          <div className="metric-detail">Issues requiring attention</div>
-        </div>
-
-        <div className="metric-card">
-          <div className="metric-top">
-            <span>Resolved</span>
-            <span className="metric-icon green"><CheckCircle2 size={16} /></span>
-          </div>
-          <div className="metric-value">0</div>
-          <div className="metric-detail">Resolved support items</div>
-        </div>
-      </section>
-
-      <section className="panel full-panel">
-        <div className="panel-heading">
+      {tickets && tickets.length > 0 && (
+        <>
+        <p className="muted queue-note">
+          {nextBeforeId
+            ? `Counts cover the ${tickets.length} newest tickets. Show older tickets to include the rest.`
+            : `Counts cover all ${tickets.length} ticket${tickets.length === 1 ? "" : "s"}.`}
+        </p>
+        <dl className="stats stats-inline">
           <div>
-            <span className="section-kicker">ISSUE QUEUE</span>
-            <h2>Operational Issues</h2>
-            <p className="panel-subtitle">
-              Reported system and scan issues will appear here.
-            </p>
+            <dt>Open</dt>
+            <dd className={counts.OPEN ? "text-warn" : undefined}>{counts.OPEN ?? 0}</dd>
           </div>
-          <Headphones size={18} className="muted-icon" />
-        </div>
+          <div>
+            <dt>Assigned</dt>
+            <dd>{counts.ASSIGNED ?? 0}</dd>
+          </div>
+          <div>
+            <dt>Resolved</dt>
+            <dd className="text-ok">{counts.RESOLVED ?? 0}</dd>
+          </div>
+        </dl>
+        </>
+      )}
 
-        <div className="empty-state">
-          <Headphones size={32} />
-          <h3>No support issues</h3>
-          <p>There are currently no issues in the support queue.</p>
-        </div>
+      <section className="panel">
+        {error ? (
+          <div className="panel-body">
+            <EmptyState icon={CircleAlert} tone="error" title="The queue couldn't be loaded">
+              {error.status === 403 ? "This screen is for internal support accounts." : error.message}
+            </EmptyState>
+          </div>
+        ) : !tickets ? (
+          <div className="panel-body">
+            <EmptyState icon={LoaderCircle} tone="loading" title="Loading the queue" />
+          </div>
+        ) : tickets.length === 0 ? (
+          <div className="panel-body">
+            <EmptyState icon={Inbox} title="The queue is empty">
+              New tickets from users appear here.
+            </EmptyState>
+          </div>
+        ) : (
+          <ul className="ticket-list">
+            {tickets.map((ticket) => (
+              <TicketItem
+                key={ticket.id}
+                ticket={ticket}
+                open={openId === ticket.id}
+                onToggle={() => setOpenId(openId === ticket.id ? null : ticket.id)}
+              >
+                <p className="muted">
+                  From account {ticket.requesterId}
+                  {ticket.assigneeId ? `, assigned to account ${ticket.assigneeId}` : ", not assigned yet"}
+                </p>
+                {ticket.status !== "RESOLVED" && (
+                  <TicketActions ticket={ticket} accountId={account.id} onUpdated={replace} />
+                )}
+              </TicketItem>
+            ))}
+          </ul>
+        )}
+        {nextBeforeId && (
+          <div className="panel-foot">
+            <button type="button" className="button button-ghost" onClick={loadMore}>
+              Show older tickets
+            </button>
+          </div>
+        )}
       </section>
+    </div>
+  );
+}
+
+function TicketActions({ ticket, accountId, onUpdated }) {
+  const assigneeId = useId();
+  const resolutionId = useId();
+  const escalateRoleId = useId();
+  const escalateNoteId = useId();
+  const [assignee, setAssignee] = useState(String(ticket.assigneeId ?? accountId));
+  const [resolution, setResolution] = useState("");
+  const [escalating, setEscalating] = useState(false);
+  const [toRole, setToRole] = useState("ADMIN");
+  const [evidence, setEvidence] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+
+  async function run(action) {
+    if (action === "assign" && !assignee) {
+      setError("Enter the account ID of the support staff member to assign.");
+      return;
+    }
+    if (action === "resolve" && !resolution.trim()) {
+      setError("Write a resolution note first. The requester sees it.");
+      return;
+    }
+    if (action === "escalate" && !evidence.trim()) {
+      setError("Describe what you verified so the receiving team can act on it.");
+      return;
+    }
+    setBusy(action);
+    setError("");
+    try {
+      const { ticket: updated } =
+        action === "assign"
+          ? await assignTicket(ticket.id, Number(assignee))
+          : action === "escalate"
+            ? await escalateTicket(ticket.id, toRole, evidence.trim())
+            : await resolveTicket(ticket.id, resolution.trim());
+      onUpdated(updated);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  // SRS FR-8.2 / FR-8.8: once escalated, the receiving role resolves it.
+  if (ticket.escalatedToRole) {
+    return (
+      <div className="ticket-actions">
+        <p className="banner banner-warn" role="status">
+          Escalated to {ESCALATION_ROLES[ticket.escalatedToRole] ?? ticket.escalatedToRole}
+          {ticket.escalatedAt ? ` on ${new Date(ticket.escalatedAt).toLocaleString()}` : ""}. They resolve it from their Escalated
+          tickets screen.
+        </p>
+        {ticket.escalationNote && (
+          <p className="muted">
+            <strong>Evidence sent:</strong> {ticket.escalationNote}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="ticket-actions">
+      <div className="inline-fields">
+        <div className="field">
+          <label htmlFor={assigneeId}>Assign to account</label>
+          <input
+            id={assigneeId}
+            type="text"
+            inputMode="numeric"
+            value={assignee}
+            onChange={(event) => setAssignee(event.target.value.replace(/\D/g, ""))}
+          />
+        </div>
+        <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => run("assign")}>
+          {busy === "assign" ? "Assigning…" : ticket.assigneeId ? "Reassign" : "Assign"}
+        </button>
+      </div>
+      <div className="field">
+        <label htmlFor={resolutionId}>Resolution note</label>
+        <textarea
+          id={resolutionId}
+          rows={3}
+          maxLength={4000}
+          value={resolution}
+          placeholder="What was wrong and what you did. The requester sees this."
+          onChange={(event) => setResolution(event.target.value)}
+        />
+      </div>
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="button-row">
+        <button
+          type="button"
+          className="button button-primary"
+          disabled={Boolean(busy)}
+          onClick={() => run("resolve")}
+        >
+          {busy === "resolve" ? "Resolving…" : "Resolve ticket"}
+        </button>
+        <button type="button" className="button button-ghost" aria-expanded={escalating} onClick={() => setEscalating((open) => !open)}>
+          {escalating ? "Cancel escalation" : "Escalate…"}
+        </button>
+      </div>
+      {escalating && (
+        <div className="escalate-form form-stack">
+          <p className="muted">
+            Hand this ticket to another internal team when it needs their role. It moves to their queue; your access doesn't change.
+          </p>
+          <div className="field">
+            <label htmlFor={escalateRoleId}>Escalate to</label>
+            <select id={escalateRoleId} value={toRole} onChange={(event) => setToRole(event.target.value)}>
+              {Object.entries(ESCALATION_ROLES).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor={escalateNoteId}>Evidence</label>
+            <textarea
+              id={escalateNoteId}
+              rows={3}
+              maxLength={2000}
+              value={evidence}
+              placeholder="What you checked and found, e.g. log entries, job IDs, account IDs."
+              onChange={(event) => setEvidence(event.target.value)}
+            />
+          </div>
+          <div>
+            <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => run("escalate")}>
+              {busy === "escalate" ? "Escalating…" : `Escalate to ${ESCALATION_ROLES[toRole]}`}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

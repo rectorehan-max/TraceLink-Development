@@ -1,8 +1,15 @@
 require("dotenv").config();
 const { Worker } = require("bullmq");
 const IORedis = require("ioredis");
-const prisma = require("./lib/prisma");
+const { recordScanOutcome, recordTerminalTaskFailure } = require("./lib/scanOutcomes");
 const { analyzeHtml } = require("./lib/analyzePage");
+const { evaluateEligiblePage } = require("./lib/evaluatePage");
+const os = require("node:os");
+const { createHash } = require("node:crypto");
+const { firstInWindow, logEvent } = require("./lib/logger");
+const prisma = require("./lib/prisma");
+const { loadCachedOutcome, isHtml } = require("./lib/scanCache");
+const { blockedReason } = require("./lib/urlGuard");
 
 const connection = new IORedis(process.env.REDIS_URL, {
   maxRetriesPerRequest: null,
@@ -11,21 +18,20 @@ const connection = new IORedis(process.env.REDIS_URL, {
 const TIMEOUT_MS = 10000; // 10 seconds
 const MAX_REDIRECTS = 10;
 const MAX_HTML_BYTES = 2 * 1024 * 1024; // read at most 2 MB of a page
+const WORKER_ID = `${os.hostname()}:${process.pid}`;
 
 // Turns an HTTP status code into the rubric categories we care about.
 function classifyStatus(status) {
   if (status >= 200 && status < 300) return "OPERATIONAL";
   if (status === 401 || status === 403) return "RESTRICTED";
   if (status === 404) return "BROKEN";
+  if (status === 429) return "RATE_LIMITED"; // SRS FR-4.4 (added 20261207)
   if (status >= 400 && status < 500) return "CLIENT_ERROR";
   if (status >= 500) return "SERVER_ERROR";
   return "UNKNOWN";
 }
 
-// Only these content types are treated as retrievable webpages.
-function isHtml(contentType) {
-  return /text\/html|application\/xhtml\+xml/i.test(contentType || "");
-}
+
 
 // Reads a response body as text, stopping once `maxBytes` have been read.
 async function readBodyLimited(response, maxBytes) {
@@ -63,6 +69,21 @@ async function checkUrl(url) {
 
   try {
     while (redirectCount <= MAX_REDIRECTS) {
+      // SRS S10: never request private or local addresses, including redirect targets.
+      const blocked = await blockedReason(currentUrl);
+      if (blocked) {
+        clearTimeout(timeout);
+        return {
+          httpStatus: null,
+          statusLabel: "RESTRICTED",
+          finalUrl: currentUrl,
+          redirectCount,
+          errorType: "PRIVATE_ADDRESS_BLOCKED",
+          errorDetail: blocked,
+          responseTimeMs: Date.now() - startedAt,
+          contentType: null,
+        };
+      }
       const response = await fetch(currentUrl, {
         redirect: "manual",
         signal: controller.signal,
@@ -132,80 +153,235 @@ async function checkUrl(url) {
   }
 }
 
-// Checks whether every URL in a job now has a result, and if so,
-// marks the job COMPLETED. This is what flips the status your
-// dashboard will show.
-async function maybeCompleteJob(jobId) {
-  const job = await prisma.scanJob.findUnique({ where: { id: jobId } });
-  const completedCount = await prisma.scanResult.count({
-    where: { scanJobId: jobId, checkedAt: { not: null } },
-  });
-
-  if (completedCount >= job.totalUrls && job.scanStatus !== "COMPLETED") {
-    // Fill in the summary counts once, at completion, instead of
-    // incrementing them per URL (avoids write contention between workers).
-    const successCount = await prisma.scanResult.count({
-      where: { scanJobId: jobId, technicalStatus: "OPERATIONAL" },
-    });
-    await prisma.scanJob.update({
-      where: { id: jobId },
-      data: {
-        scanStatus: "COMPLETED",
-        completedAt: new Date(),
-        processedCount: completedCount,
-        successCount,
-        failedCount: completedCount - successCount,
-      },
-    });
-    await prisma.urlBatch.update({
-      where: { id: job.urlBatchId },
-      data: { batchStatus: "COMPLETED" },
-    });
+// <---- Fresh Scan Outcome START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+async function fetchScanOutcome(url) {
+  console.log(`Checking: ${url}`);
+  const result = await checkUrl(url);
+  let pageAnalysis;
+  if (result.html !== null && result.html !== undefined) {
+    try {
+      pageAnalysis = { create: analyzeHtml(result.html) };
+    } catch (err) {
+      console.error(`Page analysis failed for ${url}:`, err.message);
+      pageAnalysis = { create: { analysisStatus: "FAILED" } };
+    }
   }
+  return {
+    technicalStatus: result.statusLabel,
+    httpStatusCode: result.httpStatus,
+    finalUrl: result.finalUrl,
+    redirectCount: result.redirectCount,
+    failureType: result.errorType,
+    failureDetail: result.errorDetail,
+    responseTimeMs: result.responseTimeMs,
+    contentType: result.contentType,
+    ...(pageAnalysis ? { pageAnalysis } : {}),
+  };
 }
+// <---- Fresh Scan Outcome END ---->
+
+// <---- Transient URL Retry Policy START ---->
+// Modified by: Amiel Chavez
+// Modified date: 20261122
+const retryableHttpStatuses = new Set([429, 502, 503, 504]);
+const retryableFailures = new Set(["TIMEOUT", "NETWORK_ERROR"]);
+class TransientUrlError extends Error {}
+
+function isRetryableOutcome(outcome) {
+  return retryableHttpStatuses.has(outcome.httpStatusCode) || retryableFailures.has(outcome.failureType);
+}
+// <---- Transient URL Retry Policy END ---->
+
+// <---- Processing Event Logging START ---->
+// Modified by: Rehan Recto
+// Modified date: 20261202
+// Events go to the processing_events collection. The URL is logged as a
+// fingerprint, never as the raw address.
+const urlFingerprint = (url) => createHash("sha256").update(String(url)).digest("hex");
+
+function logProcessing(job, fields) {
+  const { jobId, urlId, url, correlationId } = job.data;
+  logEvent("processing_events", {
+    scan_job_id: jobId,
+    url_id: urlId,
+    url_fingerprint: urlFingerprint(url),
+    worker_id: WORKER_ID,
+    ...fields,
+    metadata: { ...fields.metadata, correlation_id: correlationId },
+  });
+}
+
+// Writes one ai_operation_events document for an evaluation that was attempted.
+// It runs after the result is saved, because the scan result and page analysis
+// IDs only exist from that point on.
+async function logAiOperation(job, evaluation, report, latencyMs, cacheHit) {
+  const { jobId, urlId, correlationId } = job.data;
+  let saved = null;
+  try {
+    saved = await prisma.pageAnalysis.findFirst({
+      where: { scanResult: { scanJobId: jobId, urlId } },
+      select: { id: true, scanResultId: true },
+    });
+  } catch (error) {
+    console.error("Could not look up IDs for the AI log:", error.message);
+  }
+
+  const failed = evaluation.evaluationStatus !== "COMPLETED";
+  logEvent("ai_operation_events", {
+    scan_result_id: saved?.scanResultId,
+    page_analysis_id: saved?.id,
+    provider: evaluation.provider,
+    model: evaluation.model,
+    request_status: evaluation.evaluationStatus,
+    latency_ms: latencyMs,
+    retry_count: 0,
+    error_type: failed ? report.error?.name ?? "EvaluationError" : undefined,
+    error_message: failed ? report.error?.message ?? "The evaluator did not return a usable result." : undefined,
+    correlation_id: correlationId,
+    metadata: { scan_job_id: jobId, url_id: urlId, from_cache: cacheHit },
+  });
+}
+// <---- Processing Event Logging END ---->
 
 const worker = new Worker(
   "url-scan",
   async (job) => {
-    const { jobId, urlId, url } = job.data;
-    console.log(`Checking: ${url}`);
-
-    const result = await checkUrl(url);
-
-    // Page analysis exists only for pages that were actually retrieved.
-    let pageAnalysis;
-    if (result.html !== null && result.html !== undefined) {
-      try {
-        pageAnalysis = { create: analyzeHtml(result.html) };
-      } catch (err) {
-        console.error(`Page analysis failed for ${url}:`, err.message);
-        pageAnalysis = { create: { analysisStatus: "FAILED" } };
-      }
+    const { jobId, urlId, url, targetKeyword } = job.data;
+    const startedAt = Date.now();
+    // A fresh cache record saves the fetch and page analysis. The AI step only
+    // runs when there is no usable stored evaluation (see scanCache.js).
+    const cachedHit = await loadCachedOutcome(jobId, url, targetKeyword);
+    const cached = cachedHit?.outcome ?? null;
+    const outcome = cached ?? (await fetchScanOutcome(url));
+    const details = {
+      technical_status: outcome.technicalStatus,
+      http_status: outcome.httpStatusCode,
+      redirect_count: outcome.redirectCount,
+      response_time_ms: outcome.responseTimeMs,
+    };
+    // Let BullMQ delay intermediate attempts. Persist the final HTTP or network outcome.
+    if (isRetryableOutcome(outcome) && job.attemptsMade + 1 < (job.opts.attempts || 1)) {
+      logProcessing(job, {
+        event_type: "URL_CHECK_RETRY",
+        status: "RETRYING",
+        duration_ms: Date.now() - startedAt,
+        retry_count: job.attemptsMade + 1,
+        failure_type: outcome.failureType ?? `HTTP_${outcome.httpStatusCode}`,
+        failure_message: outcome.failureDetail,
+        metadata: { ...details, max_attempts: job.opts.attempts || 1 },
+      });
+      throw new TransientUrlError("Temporary URL check failure");
     }
 
-    await prisma.scanResult.create({
-      data: {
-        scanJobId: jobId,
-        urlId,
-        technicalStatus: result.statusLabel,
-        httpStatusCode: result.httpStatus,
-        finalUrl: result.finalUrl,
-        redirectCount: result.redirectCount,
-        failureType: result.errorType,
-        failureDetail: result.errorDetail,
-        responseTimeMs: result.responseTimeMs,
-        contentType: result.contentType,
-        checkedAt: new Date(),
-        ...(pageAnalysis ? { pageAnalysis } : {}),
-      },
-    });
+    // <---- AI Evaluation Persistence START ---->
+    const evaluationReport = {};
+    const evaluationStartedAt = Date.now();
+    const needsEvaluation = !cached || cachedHit.needsEvaluation;
+    const evaluation = needsEvaluation
+      ? await evaluateEligiblePage(outcome.pageAnalysis?.create, targetKeyword, evaluationReport)
+      : null;
+    const evaluationLatencyMs = Date.now() - evaluationStartedAt;
+    if (evaluation) outcome.pageAnalysis.create.aiEvaluation = { create: evaluation };
+    // <---- AI Evaluation Persistence END ---->
 
-    await maybeCompleteJob(jobId);
+    await recordScanOutcome(jobId, urlId, outcome);
+    if (evaluation) await logAiOperation(job, evaluation, evaluationReport, evaluationLatencyMs, Boolean(cached));
+
+    if (outcome.pageAnalysis?.create?.analysisStatus === "FAILED") {
+      logProcessing(job, {
+        event_type: "PAGE_ANALYSIS_FAILED",
+        status: "FAILED",
+        failure_type: "PAGE_ANALYSIS_FAILED",
+        failure_message: "The page was retrieved but its structure could not be analyzed.",
+        metadata: details,
+      });
+    }
+    logProcessing(job, {
+      event_type: cached ? "CACHE_HIT" : "URL_CHECKED",
+      status: "COMPLETED",
+      duration_ms: Date.now() - startedAt,
+      retry_count: job.attemptsMade,
+      failure_type: outcome.failureType,
+      failure_message: outcome.failureDetail,
+      metadata: details,
+    });
   },
-  { connection, concurrency: 5 }
+  {
+    connection,
+    concurrency: 5,
+    settings: {
+      backoffStrategy: (attemptsMade, type, error) =>
+        type === "transient-url" && error instanceof TransientUrlError ? 500 * 2 ** (attemptsMade - 1) : -1,
+    },
+  }
 );
 
 worker.on("completed", (job) => console.log(`✅ Job ${job.id} done`));
-worker.on("failed", (job, err) => console.error(`❌ Job ${job.id} failed:`, err.message));
+worker.on("failed", (job, err) => {
+  if (err instanceof TransientUrlError) return;
+  console.error(`Worker task ${job?.id ?? "unknown"} failed:`, err.message);
+  if (job?.data?.jobId) {
+    logProcessing(job, {
+      event_type: "URL_CHECK_FAILED",
+      status: "FAILED",
+      retry_count: job.attemptsMade,
+      failure_type: "WORKER_TASK_FAILED",
+      failure_message: err.message,
+    });
+  }
+  recordTerminalTaskFailure(job).catch(() => {
+    console.error(`Could not record failure for worker task ${job?.id ?? "unknown"}`);
+  });
+});
+
+// Connection problems (for example Redis being unreachable) arrive here. Keep
+// the console message, and write at most one system event a minute.
+worker.on("error", (err) => {
+  console.error("Worker error:", err.message);
+  if (firstInWindow("worker-error")) {
+    logEvent("system_events", {
+      event_type: "SERVICE_ERROR",
+      severity: "ERROR",
+      source_service: "worker",
+      action: "RUN_WORKER",
+      status: "FAILURE",
+      message: err.message,
+    });
+  }
+});
+
+// <---- Worker Heartbeat START ---->
+// Created date: 20261207
+// SRS FR-8.7: each worker refreshes a short-lived Redis key so System health
+// can show which workers are alive. A worker that stops simply expires.
+const HEARTBEAT_MS = 10 * 1000;
+const workerStartedAt = new Date().toISOString();
+let tasksDone = 0;
+worker.on("completed", () => { tasksDone += 1; });
+async function beat() {
+  try {
+    await connection.set(
+      `tracelink:worker:${WORKER_ID}`,
+      JSON.stringify({ id: WORKER_ID, startedAt: workerStartedAt, lastSeen: new Date().toISOString(), tasksDone, concurrency: 5 }),
+      "EX",
+      Math.ceil((HEARTBEAT_MS * 3) / 1000),
+    );
+  } catch (error) {
+    console.error("Heartbeat failed:", error.message);
+  }
+}
+beat();
+setInterval(beat, HEARTBEAT_MS).unref();
+// <---- Worker Heartbeat END ---->
 
 console.log("Worker Service listening for jobs...");
+logEvent("system_events", {
+  event_type: "SERVICE_STARTED",
+  severity: "INFO",
+  source_service: "worker",
+  action: "START",
+  status: "SUCCESS",
+  message: `Worker ${WORKER_ID} listening for jobs`,
+});

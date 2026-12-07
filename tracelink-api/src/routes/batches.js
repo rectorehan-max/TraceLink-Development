@@ -4,7 +4,7 @@ const multer = require("multer");
 const prisma = require("../lib/prisma");
 const { parseUrlFile } = require("../lib/parseUrlFile");
 const { normalizeUrl } = require("../lib/normalizeUrl");
-const { getCurrentUserId } = require("../lib/currentUser");
+const { requireAccount } = require("../lib/accountSession");
 
 const router = express.Router();
 const upload = multer({
@@ -13,18 +13,37 @@ const upload = multer({
 });
 
 // POST /api/batches
-// Accepts a CSV or XLSX upload (URLs only), normalizes every row, flags
+// Accepts a CSV or XLSX upload, normalizes every row, flags
 // invalid and duplicate rows, and stores a URL_BATCH. Does NOT start scanning.
-router.post("/batches", upload.single("file"), async (req, res) => {
+router.post("/batches", requireAccount, upload.single("file"), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: "A CSV or XLSX file is required (field name: file)" });
   }
+
+  // <---- Workspace Upload Scope START ---->
+  // Modified by: Amiel Chavez
+  // Modified date: 20261122
+  const userId = res.locals.account.id;
+  const requestedWorkspace = req.body?.workspaceId;
+  const workspaceId = requestedWorkspace === undefined ? null : Number(requestedWorkspace);
+  if (requestedWorkspace !== undefined &&
+      (typeof requestedWorkspace !== "string" || !/^[1-9][0-9]*$/.test(requestedWorkspace) || workspaceId > 2147483647)) {
+    return res.status(400).json({ error: "Invalid workspace ID" });
+  }
+  // <---- Workspace Upload Scope END ---->
+
+  const inputKeyword = req.body?.targetKeyword;
+  if (inputKeyword !== undefined &&
+      (typeof inputKeyword !== "string" || inputKeyword.trim().length > 250 || inputKeyword.includes("\0"))) {
+    return res.status(400).json({ error: "Target keyword must be text up to 250 characters" });
+  }
+  const targetKeyword = inputKeyword?.trim() || null;
 
   let parsed;
   try {
     parsed = await parseUrlFile(req.file);
   } catch (err) {
-    if (err.code === "UNSUPPORTED_FILE_TYPE") {
+    if (["UNSUPPORTED_FILE_TYPE", "MISSING_URL_COLUMN"].includes(err.code)) {
       return res.status(400).json({ error: err.message });
     }
     return res.status(400).json({ error: "Could not read the uploaded file. Check that it is a valid CSV or XLSX." });
@@ -70,13 +89,23 @@ router.post("/batches", upload.single("file"), async (req, res) => {
   const invalidCount = rows.filter((r) => r.inputStatus === "INVALID").length;
   const duplicateCount = rows.filter((r) => r.inputStatus === "DUPLICATE").length;
 
-  const userId = await getCurrentUserId();
-
   const batch = await prisma.$transaction(
     async (tx) => {
+      if (workspaceId !== null) {
+        const member = await tx.workspaceMember.findUnique({
+          where: { workspaceId_userId: { workspaceId, userId } },
+          select: { userId: true, workspace: { select: { status: true } } },
+        });
+        if (!member) return null;
+        // SRS FR-2.6: an archived workspace is read-only (added 20261207).
+        if (member.workspace.status === "ARCHIVED") return { archived: true };
+      }
+
       const created = await tx.urlBatch.create({
         data: {
           uploadedByUserId: userId,
+          workspaceId,
+          targetKeyword,
           batchName: req.file.originalname.replace(/\.[^.]+$/, "").slice(0, 150),
           sourceFilename: req.file.originalname.slice(0, 255),
           sourceFileType: parsed.fileType,
@@ -124,8 +153,13 @@ router.post("/batches", upload.single("file"), async (req, res) => {
     { timeout: 30000 }
   );
 
+  if (!batch) return res.status(404).json({ error: "Workspace not found" });
+  if (batch.archived) return res.status(409).json({ error: "This workspace is archived and read-only. Save the scan to Personal or restore the workspace." });
+
   return res.status(201).json({
     batchId: batch.id,
+    workspaceId: batch.workspaceId,
+    targetKeyword: batch.targetKeyword,
     fileName: batch.sourceFilename,
     fileType: batch.sourceFileType,
     totalUrls: batch.totalRows,
@@ -134,5 +168,41 @@ router.post("/batches", upload.single("file"), async (req, res) => {
     duplicateCount,
   });
 });
+
+// <---- Saved Batches START ---->
+// Created date: 20261207
+// SRS FR-4.1 / UC-02 alternative flow 1: a prepared batch can be kept without
+// scanning. GET /api/batches/saved lists the caller's personal batches and the
+// batches of their workspaces that have never been scanned, newest first.
+router.get("/batches/saved", requireAccount, async (_req, res) => {
+  const userId = res.locals.account.id;
+  const batches = await prisma.urlBatch.findMany({
+    where: {
+      scanJobs: { none: {} },
+      validCount: { gt: 0 }, // a batch with no usable URL can't be scanned
+      OR: [
+        { workspaceId: null, uploadedByUserId: userId },
+        { workspace: { members: { some: { userId } } } },
+      ],
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 50,
+    select: {
+      id: true,
+      batchName: true,
+      sourceFilename: true,
+      totalRows: true,
+      validCount: true,
+      invalidCount: true,
+      duplicateCount: true,
+      targetKeyword: true,
+      createdAt: true,
+      uploadedByUserId: true,
+      workspace: { select: { id: true, name: true, status: true } },
+    },
+  });
+  return res.json({ batches });
+});
+// <---- Saved Batches END ---->
 
 module.exports = router;

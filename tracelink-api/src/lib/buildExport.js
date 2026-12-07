@@ -24,12 +24,19 @@ const COLUMNS = [
   { header: "Link Count", key: "linkCount", width: 11 },
   { header: "Form Count", key: "formCount", width: 11 },
   { header: "Findings", key: "findingsText", width: 40 },
+  // AI-assisted findings (SRS FR-7.1, FR-7.5; added 20261207)
+  { header: "AI Evaluation", key: "ai.evaluationStatus", width: 14 },
+  { header: "AI Relevance", key: "ai.relevance", width: 14 },
+  { header: "AI Quality", key: "ai.quality", width: 12 },
+  { header: "AI Keyword Alignment", key: "ai.keywordAlignment", width: 20 },
+  { header: "AI Spam Signals", key: "ai.spamSignals", width: 16 },
   { header: "Content Fingerprint", key: "contentFingerprint", width: 30 },
   { header: "Text Excerpt", key: "textExcerpt", width: 60 },
 ];
 
 function cellValue(row, key) {
   if (key === "findingsText") return (row.findings || []).join("; ");
+  if (key.startsWith("ai.")) return row.ai?.[key.slice(3)] ?? "";
   const v = row[key];
   if (v === null || v === undefined) return "";
   if (v instanceof Date) return v.toISOString();
