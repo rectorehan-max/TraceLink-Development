@@ -420,3 +420,5 @@ cd tracelink-api && node src/index.js      # Terminal 1: API on :3000
 cd tracelink-api && npm run worker         # Terminal 2: Worker
 cd tracelink-web && npm run dev            # Terminal 3: Web on :5173
 ```
+
+See [Account lifecycle](ACCOUNT_LIFECYCLE.md) for the D-02 API, data handling and isolated test instructions.
