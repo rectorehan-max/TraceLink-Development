@@ -6,13 +6,33 @@ const { randomBytes } = require("node:crypto");
 const express = require("express");
 const prisma = require("../lib/prisma");
 const { hashToken, requireAccount } = require("../lib/accountSession");
-const { firstInWindow, logSecurity, routeOf } = require("../lib/logger");
+const { firstInWindow, logEvent, logSecurity, routeOf } = require("../lib/logger");
+
+const { lifecycleTransaction, currentActor, confirmWithPassword, rejectTransition } = require("../lib/accountLifecycle");
+const { requireSeoUser, scanWrite, workspaceAccess, workspaceMembership, deny, notFound, memberPermissionSelect, workspaceActionSelect, memberPermissionDenied } = require("../lib/scanAuthorization");
+
+const { cancelAssignments } = require("../lib/reviewAssignment");
 
 const router = express.Router();
+
+function describeWorkspace(workspace, role, internalRole = "USER") {
+  const { status, ...rest } = workspace;
+  const memberPermissions = Object.fromEntries(Object.keys(memberPermissionSelect).map((key) => [key, rest[key]]));
+  for (const key of Object.keys(memberPermissionSelect)) delete rest[key];
+  const canWrite = internalRole === "USER" && status === "ACTIVE";
+  return { ...rest, status, role, memberPermissions, capabilities: {
+    submitScans: canWrite && (role !== "MEMBER" || memberPermissions.memberCanSubmitScans),
+    refreshScans: canWrite && (role !== "MEMBER" || memberPermissions.memberCanRefreshScans),
+    review: canWrite && (role !== "MEMBER" || memberPermissions.memberCanReview),
+    export: internalRole === "USER" && (role !== "MEMBER" || memberPermissions.memberCanExport),
+    restore: internalRole === "USER" && status === "ARCHIVED" && role === "OWNER",
+    editPermissions: canWrite && role === "OWNER",
+  } };
+}
 const workspaceFields = {
   id: true, name: true, createdAt: true,
   // SRS FR-2.1, FR-2.4, FR-2.6 (added 20261207)
-  description: true, teamName: true, status: true, archivedAt: true, updatedAt: true,
+  description: true, teamName: true, status: true, archivedAt: true, updatedAt: true, ...memberPermissionSelect,
 };
 
 // Optional text field: undefined when absent, null when cleared, false when invalid.
@@ -39,7 +59,7 @@ function logDenied(req, res, workspaceId, reason) {
 }
 
 // <---- Workspace Creation and Listing START ---->
-router.post("/workspaces", requireAccount, async (req, res) => {
+router.post("/workspaces", requireAccount, requireSeoUser, async (req, res) => {
   const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
   if (!name || name.length > 150 || name.includes("\0")) {
     return res.status(400).json({ error: "Provide a workspace name of 1 to 150 characters" });
@@ -50,18 +70,20 @@ router.post("/workspaces", requireAccount, async (req, res) => {
     return res.status(400).json({ error: "Keep the description within 1000 characters and the team name within 150" });
   }
 
-  const userId = res.locals.account.id;
-  const workspace = await prisma.workspace.create({
-    data: {
-      name,
-      description: description ?? null,
-      teamName: teamName ?? null,
-      createdById: userId,
-      members: { create: { userId, role: "OWNER" } },
-    },
-    select: workspaceFields,
+  const workspace = await scanWrite(req, res, async (tx, userId) => {
+    return tx.workspace.create({
+      data: {
+        name,
+        description: description ?? null,
+        teamName: teamName ?? null,
+        createdById: userId,
+        members: { create: { userId, role: "OWNER" } },
+      },
+      select: workspaceFields,
+    });
   });
-  return res.status(201).json({ workspace: { ...workspace, role: "OWNER" } });
+  if (workspace.error) return deny(res, workspace);
+  return res.status(201).json({ workspace: describeWorkspace(workspace, "OWNER", res.locals.account.internalRole) });
 });
 
 router.get("/workspaces", requireAccount, async (_req, res) => {
@@ -71,7 +93,7 @@ router.get("/workspaces", requireAccount, async (_req, res) => {
     select: { role: true, workspace: { select: workspaceFields } },
   });
   return res.json({
-    workspaces: memberships.map(({ workspace, role }) => ({ ...workspace, role })),
+    workspaces: memberships.map(({ workspace, role }) => describeWorkspace(workspace, role, res.locals.account.internalRole)),
   });
 });
 // <---- Workspace Creation and Listing END ---->
@@ -152,16 +174,19 @@ router.post("/workspaces/:workspaceId/members", requireAccount, requireWorkspace
     return res.status(400).json({ error: "Provide an account ID and a role of ADMIN or MEMBER" });
   }
 
-  const user = await prisma.user.findFirst({
-    where: { id: userId, accountStatus: "ACTIVE" },
-    select: { id: true },
-  });
-  if (!user) return res.status(404).json({ error: "Active account not found" });
-
+  const workspaceId = res.locals.workspaceId;
   try {
-    const member = await prisma.workspaceMember.create({
-      data: { workspaceId: res.locals.workspaceId, userId, role },
+    const member = await lifecycleTransaction(async (tx) => {
+      if (!await currentActor(tx, req, res)) return null;
+      const owner = await tx.workspaceMember.findFirst({
+        where: { workspaceId, userId: res.locals.account.id, role: "OWNER", workspace: { status: "ACTIVE" } },
+        select: { userId: true },
+      });
+      const user = await tx.user.findFirst({ where: { id: userId, accountStatus: "ACTIVE" }, select: { id: true } });
+      if (!owner || !user) return null;
+      return tx.workspaceMember.create({ data: { workspaceId, userId, role } });
     });
+    if (!member) return res.status(404).json({ error: "Active workspace owner or account not found" });
     logSecurity(req, res, { event_type: "MEMBER_ADDED", action: "ADD_MEMBER", metadata: { member_user_id: userId, role } });
     return res.status(201).json({ member });
   } catch (error) {
@@ -185,18 +210,42 @@ router.patch("/workspaces/:workspaceId/members/:userId", requireAccount, require
   if (!managedRoles.includes(role)) return res.status(400).json({ error: "Use a role of ADMIN or MEMBER" });
 
   const where = res.locals.memberFilter;
-  const { count } = await prisma.workspaceMember.updateMany({ where, data: { role } });
-  if (!count) return res.status(404).json({ error: "Manageable member not found" });
+  const result = await changeMembership(req, res, (tx, where) => tx.workspaceMember.updateMany({ where, data: { role } }));
+  if (result.error) return deny(res, result);
   logSecurity(req, res, { event_type: "MEMBER_ROLE_CHANGED", action: "CHANGE_MEMBER_ROLE", metadata: { member_user_id: where.userId, new_role: role } });
   return res.json({ member: { workspaceId: where.workspaceId, userId: where.userId, role } });
 });
 
 router.delete("/workspaces/:workspaceId/members/:userId", requireAccount, requireWorkspaceOwner, requireActiveWorkspace, requireManageableMember, async (req, res) => {
-  const { count } = await prisma.workspaceMember.deleteMany({ where: res.locals.memberFilter });
-  if (!count) return res.status(404).json({ error: "Manageable member not found" });
+  const result = await changeMembership(req, res, async (tx, where) => {
+    const removed = await tx.workspaceMember.deleteMany({ where });
+    if (removed.count) {
+      await cancelAssignments(tx, {
+        assigneeId: where.userId,
+        scanResult: { job: { batch: { workspaceId: where.workspaceId } } },
+      }, "MEMBER_REMOVED", res.locals.account.id);
+    }
+    return removed;
+  });
+  if (result.error) return deny(res, result);
   logSecurity(req, res, { event_type: "MEMBER_REMOVED", action: "REMOVE_MEMBER", metadata: { member_user_id: res.locals.memberFilter.userId } });
   return res.sendStatus(204);
 });
+
+function changeMembership(req, res, operation) {
+  return lifecycleTransaction(async (tx) => {
+    const actor = await currentActor(tx, req, res);
+    if (!actor) return { status: 401, error: "Sign-in required" };
+    const where = res.locals.memberFilter;
+    const owner = await tx.workspaceMember.findFirst({
+      where: { workspaceId: where.workspaceId, userId: actor.id, role: "OWNER", workspace: { status: "ACTIVE" } },
+      select: { userId: true },
+    });
+    if (!owner) return { status: 409, error: "The workspace state or ownership has changed" };
+    const changed = await operation(tx, where);
+    return changed.count ? changed : notFound("Manageable member");
+  });
+}
 // <---- Workspace Membership Management END ---->
 
 
@@ -206,7 +255,7 @@ router.delete("/workspaces/:workspaceId/members/:userId", requireAccount, requir
 // delete). Owner only. Invalid input keeps the previous settings.
 const { sendMail, webLink } = require("../lib/mailer");
 
-router.patch("/workspaces/:workspaceId", requireAccount, requireWorkspaceOwner, requireActiveWorkspace, async (req, res) => {
+router.patch("/workspaces/:workspaceId", requireAccount, requireSeoUser, requireWorkspaceOwner, requireActiveWorkspace, async (req, res) => {
   const body = req.body ?? {};
   const data = {};
   if (body.name !== undefined) {
@@ -225,43 +274,84 @@ router.patch("/workspaces/:workspaceId", requireAccount, requireWorkspaceOwner, 
   if (teamName !== undefined) data.teamName = teamName;
   if (!Object.keys(data).length) return res.status(400).json({ error: "Nothing to change" });
 
-  const workspace = await prisma.workspace.update({
-    where: { id: res.locals.workspaceId },
-    data,
-    select: workspaceFields,
+  const workspace = await scanWrite(req, res, async (tx, userId) => {
+    const where = activeOwner(res.locals.workspaceId, userId);
+    const changed = await tx.workspace.updateMany({ where, data });
+    if (!changed.count) return workspaceChanged;
+    return tx.workspace.findUnique({ where: { id: where.id }, select: workspaceFields });
   });
+  if (workspace.error) return deny(res, workspace);
   logSecurity(req, res, { event_type: "WORKSPACE_UPDATED", action: "UPDATE_WORKSPACE", metadata: { fields: Object.keys(data) } });
-  return res.json({ workspace: { ...workspace, role: "OWNER" } });
+  return res.json({ workspace: describeWorkspace(workspace, "OWNER", res.locals.account.internalRole) });
 });
+
+const workspaceChanged = {
+  status: 409, code: "WORKSPACE_STATE_CHANGED", error: "The workspace state or ownership has changed",
+};
+
+function activeOwner(id, userId) {
+  return { id, status: "ACTIVE", members: { some: { userId, role: "OWNER" } } };
+}
 
 async function setWorkspaceStatus(req, res, status) {
   const archived = status === "ARCHIVED";
-  if ((res.locals.workspace.status === "ARCHIVED") === archived) {
-    return res.status(409).json({ error: archived ? "This workspace is already archived" : "This workspace is already active" });
+  const workspaceId = res.locals.workspaceId;
+  let expectedArchivedAt;
+  let passwordHash;
+  if (!archived) {
+    const timestamp = req.body?.expectedArchivedAt;
+    const date = typeof timestamp === "string" ? new Date(timestamp) : null;
+    if (!date || !Number.isFinite(date.getTime()) || date.toISOString() !== timestamp) {
+      return deny(res, { status: 400, code: "ARCHIVE_TIMESTAMP_REQUIRED", error: "Provide the archive timestamp from this workspace" });
+    }
+    expectedArchivedAt = date;
+    passwordHash = await confirmWithPassword(req, res, "RESTORE_WORKSPACE");
+    if (!passwordHash) return;
   }
-  const workspace = await prisma.workspace.update({
-    where: { id: res.locals.workspaceId },
-    data: { status, archivedAt: archived ? new Date() : null },
-    select: workspaceFields,
-  });
-  if (archived) {
-    // Pending invitations stop working while the workspace is archived.
-    await prisma.workspaceInvite.updateMany({
-      where: { workspaceId: res.locals.workspaceId, acceptedAt: null, revokedAt: null },
-      data: { revokedAt: new Date() },
+  const workspace = await lifecycleTransaction(async (tx) => {
+    const actor = await currentActor(tx, req, res, passwordHash);
+    if (!actor) return { status: 401, code: "REAUTHENTICATION_REQUIRED", error: "Sign in again to confirm" };
+    if (actor.internalRole !== "USER") return { status: 403, error: "SEO user access required" };
+    if (archived) {
+      const owner = await tx.workspaceMember.findFirst({
+        where: { workspaceId, userId: res.locals.account.id, role: "OWNER", workspace: { status: "ACTIVE" } },
+        select: { userId: true },
+      });
+      if (!owner) return null;
+      const active = await tx.scanJob.findFirst({
+        where: { batch: { workspaceId }, scanStatus: { in: ["QUEUED", "PROCESSING"] } },
+        select: { id: true },
+      });
+      if (active) return { status: 409, error: "Wait for active scans to finish" };
+    }
+    const updated = await tx.workspace.updateMany({
+      where: {
+        id: workspaceId, status: archived ? "ACTIVE" : "ARCHIVED", archivedAt: expectedArchivedAt,
+        members: { some: { userId: res.locals.account.id, role: "OWNER" } },
+      },
+      data: { status, archivedAt: archived ? new Date() : null },
     });
-  }
+    if (!updated.count) return null;
+    if (archived) {
+      await tx.workspaceInvite.updateMany({
+        where: { workspaceId, acceptedAt: null, revokedAt: null }, data: { revokedAt: new Date() },
+      });
+    }
+    return tx.workspace.findUnique({ where: { id: workspaceId }, select: workspaceFields });
+  });
+  if (!workspace) return deny(res, workspaceChanged);
+  if (workspace.error) return deny(res, workspace);
   logSecurity(req, res, {
     event_type: archived ? "WORKSPACE_ARCHIVED" : "WORKSPACE_RESTORED",
     action: archived ? "ARCHIVE_WORKSPACE" : "RESTORE_WORKSPACE",
   });
-  return res.json({ workspace: { ...workspace, role: "OWNER" } });
+  return res.json({ workspace: describeWorkspace(workspace, "OWNER", res.locals.account.internalRole) });
 }
 
-router.post("/workspaces/:workspaceId/archive", requireAccount, requireWorkspaceOwner, (req, res) =>
+router.post("/workspaces/:workspaceId/archive", requireAccount, requireSeoUser, requireWorkspaceOwner, (req, res) =>
   setWorkspaceStatus(req, res, "ARCHIVED"));
 
-router.post("/workspaces/:workspaceId/restore", requireAccount, requireWorkspaceOwner, (req, res) =>
+router.post("/workspaces/:workspaceId/restore", requireAccount, requireSeoUser, requireWorkspaceOwner, (req, res) =>
   setWorkspaceStatus(req, res, "ACTIVE"));
 
 // Deletion removes the workspace and the scans saved to it, so it is refused
@@ -271,29 +361,30 @@ router.delete("/workspaces/:workspaceId", requireAccount, requireWorkspaceOwner,
   if (typeof req.body?.confirmName !== "string" || req.body.confirmName.trim() !== res.locals.workspace.name) {
     return res.status(400).json({ error: "Type the workspace name exactly to confirm" });
   }
-  const others = await prisma.workspaceMember.count({ where: { workspaceId, role: { not: "OWNER" } } });
-  if (others) {
-    logSecurity(req, res, {
-      event_type: "WORKSPACE_DELETE_BLOCKED",
-      severity: "WARNING",
-      action: "DELETE_WORKSPACE",
-      status: "DENIED",
-      reason: "WORKSPACE_HAS_MEMBERS",
-      metadata: { member_count: others },
+  const outcome = await lifecycleTransaction(async (tx) => {
+    if (!await currentActor(tx, req, res)) return { status: 401, code: "REAUTHENTICATION_REQUIRED", error: "Sign-in required" };
+    const owner = await tx.workspaceMember.findFirst({
+      where: { workspaceId, userId: res.locals.account.id, role: "OWNER", workspace: { name: req.body.confirmName.trim() } },
+      select: { userId: true },
     });
-    return res.status(409).json({ error: `Remove the ${others} other member${others === 1 ? "" : "s"} first, or transfer ownership instead` });
-  }
-
-  const removed = await prisma.$transaction(async (tx) => {
+    if (!owner) return { code: "OWNER_CHANGED", error: "Workspace ownership or name has changed" };
+    const others = await tx.workspaceMember.findFirst({ where: { workspaceId, role: { not: "OWNER" } }, select: { userId: true } });
+    if (others) return { code: "WORKSPACE_HAS_MEMBERS", error: "Remove the other members first, or transfer ownership instead" };
+    const active = await tx.scanJob.findFirst({
+      where: { batch: { workspaceId }, scanStatus: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true },
+    });
+    if (active) return { code: "ACTIVE_SCAN", error: "Wait for active scans to finish" };
     const batches = await tx.urlBatch.deleteMany({ where: { workspaceId } });
     await tx.workspace.delete({ where: { id: workspaceId } });
-    return batches.count;
+    return { batches: batches.count };
   });
+  if (outcome.error) return rejectTransition(req, res, "DELETE_WORKSPACE", outcome);
+  const removed = outcome.batches;
   logSecurity(req, res, { event_type: "WORKSPACE_DELETED", action: "DELETE_WORKSPACE", metadata: { batches_removed: removed } });
   return res.sendStatus(204);
 });
 
-router.post("/workspaces/:workspaceId/transfer", requireAccount, requireWorkspaceOwner, requireActiveWorkspace, async (req, res) => {
+router.post("/workspaces/:workspaceId/transfer", requireAccount, requireSeoUser, requireWorkspaceOwner, async (req, res) => {
   const { userId: newOwnerId } = req.body ?? {};
   const ownerId = res.locals.account.id;
   const workspaceId = res.locals.workspaceId;
@@ -302,30 +393,38 @@ router.post("/workspaces/:workspaceId/transfer", requireAccount, requireWorkspac
   }
   if (newOwnerId === ownerId) return res.status(409).json({ error: "You already own this workspace" });
 
-  const moved = await prisma.$transaction(async (tx) => {
-    const target = await tx.workspaceMember.findFirst({
-      where: { workspaceId, userId: newOwnerId, user: { accountStatus: "ACTIVE" } },
-      select: { userId: true },
+  const action = "TRANSFER_OWNERSHIP";
+  const passwordHash = await confirmWithPassword(req, res, action);
+  if (!passwordHash) return;
+
+  const moved = await lifecycleTransaction(async (tx) => {
+    const former = await currentActor(tx, req, res, passwordHash);
+    if (!former) return { status: 401, code: "REAUTHENTICATION_REQUIRED", error: "Sign in again to confirm" };
+    if (former.internalRole !== "USER") return { status: 403, error: "SEO user access required" };
+    const owned = await tx.workspace.findFirst({ where: activeOwner(workspaceId, ownerId), select: { name: true } });
+    if (!owned) return workspaceChanged;
+    const [target] = await tx.$queryRaw`
+      SELECT user_id FROM workspace_member WHERE workspace_id = ${workspaceId} AND user_id = ${newOwnerId} FOR UPDATE
+    `;
+    const next = target && await tx.user.findFirst({
+      where: { id: newOwnerId, accountStatus: "ACTIVE", internalRole: "USER" }, select: { email: true, fullName: true },
     });
-    if (!target) return false;
+    if (!next) return { status: 404, code: "ACTIVE_MEMBER_REQUIRED", error: "Active workspace member not found" };
+    const demoted = await tx.workspaceMember.updateMany({
+      where: { workspaceId, userId: ownerId, role: "OWNER" }, data: { role: "MEMBER" },
+    });
+    if (!demoted.count) return { code: "OWNER_CHANGED", error: "Workspace ownership has changed" };
     await tx.workspaceMember.update({ where: { workspaceId_userId: { workspaceId, userId: newOwnerId } }, data: { role: "OWNER" } });
-    // SRS FR-2.3: the former owner becomes a member.
-    await tx.workspaceMember.update({ where: { workspaceId_userId: { workspaceId, userId: ownerId } }, data: { role: "MEMBER" } });
-    return true;
+    return { former, next, name: owned.name };
   });
-  if (!moved) return res.status(404).json({ error: "Active workspace member not found" });
+  if (moved.error) return rejectTransition(req, res, action, moved);
 
   logSecurity(req, res, {
-    event_type: "WORKSPACE_OWNERSHIP_TRANSFERRED",
-    action: "TRANSFER_OWNERSHIP",
+    event_type: "WORKSPACE_OWNERSHIP_TRANSFERRED", action,
     metadata: { new_owner_user_id: newOwnerId, former_owner_role: "MEMBER" },
   });
 
-  // Notify both people (SRS FR-2.3). A failed email doesn't undo the transfer.
-  const people = await prisma.user.findMany({ where: { id: { in: [ownerId, newOwnerId] } }, select: { id: true, email: true, fullName: true } });
-  const former = people.find((person) => person.id === ownerId);
-  const next = people.find((person) => person.id === newOwnerId);
-  const name = res.locals.workspace.name;
+  const { former, next, name } = moved;
   await Promise.all([
     sendMail({
       to: next.email,
@@ -342,82 +441,156 @@ router.post("/workspaces/:workspaceId/transfer", requireAccount, requireWorkspac
   ]);
   return res.json({ workspaceId, ownerId: newOwnerId, formerOwnerRole: "MEMBER" });
 });
+router.patch("/workspaces/:workspaceId/permissions", requireAccount, requireSeoUser, async (req, res) => {
+  const workspaceId = parseUserOrWorkspaceId(req.params.workspaceId);
+  if (!workspaceId) return res.status(400).json({ error: "Invalid workspace ID" });
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(body).length ||
+      !Object.entries(body).every(([key, value]) => Object.hasOwn(memberPermissionSelect, key) && typeof value === "boolean")) {
+    return res.status(400).json({ error: "Supply one or more supported member permission fields as booleans." });
+  }
+  const outcome = await scanWrite(req, res, async (tx, userId) => {
+    const membership = await tx.workspaceMember.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId } },
+      select: { role: true, workspace: { select: workspaceFields } },
+    });
+    if (!membership) return notFound("Workspace");
+    if (membership.role !== "OWNER") return { status: 403, error: "Only the workspace owner can edit permissions." };
+    if (membership.workspace.status !== "ACTIVE") {
+      return { status: 409, error: "This workspace is archived and read-only. Restore it first." };
+    }
+    const previous = Object.fromEntries(Object.keys(body).map((key) => [key, membership.workspace[key]]));
+    if (Object.keys(body).every((key) => body[key] === previous[key])) return { workspace: membership.workspace };
+    const workspace = await tx.workspace.update({ where: { id: workspaceId }, data: body, select: workspaceFields });
+    return { workspace, previous };
+  });
+  if (outcome.error) {
+    if (outcome.status === 403) logDenied(req, res, workspaceId, "NOT_WORKSPACE_OWNER");
+    return deny(res, outcome);
+  }
+  if (outcome.previous) logEvent("system_events", {
+    event_type: "WORKSPACE_PERMISSIONS_UPDATED", severity: "INFO", source_service: "api",
+    action: "UPDATE_WORKSPACE_PERMISSIONS", status: "SUCCESS", workspace_id: workspaceId,
+    actor_user_id: res.locals.account.id, correlation_id: res.locals.correlationId,
+    metadata: { previous: outcome.previous, current: body },
+  });
+  return res.json({ workspace: describeWorkspace(outcome.workspace, "OWNER") });
+});
+
 // <---- Workspace Settings, Archive, Delete and Transfer END ---->
 
 
 // <---- Workspace Review Assignments START ---->
 // Modified by: Amiel Chavez
 // Modified date: 20261122
-async function requireAssignableResult(req, res, next) {
+function assignmentTarget(req, res, next) {
   const workspaceId = parseUserOrWorkspaceId(req.params.workspaceId);
-  const resultId = parseUserOrWorkspaceId(req.params.resultId);
-  if (!workspaceId || !resultId) return res.status(400).json({ error: "Invalid workspace or result ID" });
-
-  const member = await prisma.workspaceMember.findUnique({
-    where: { workspaceId_userId: { workspaceId, userId: res.locals.account.id } },
-    select: { role: true, workspace: { select: { status: true } } },
-  });
-  if (!member) return res.status(404).json({ error: "Workspace not found" });
-  if (!["OWNER", "ADMIN"].includes(member.role)) {
-    logDenied(req, res, workspaceId, "NOT_OWNER_OR_ADMIN");
-    return res.status(403).json({ error: "Only workspace owners and admins can manage review assignments" });
-  }
-  if (member.workspace.status === "ARCHIVED") {
-    return res.status(409).json({ error: "This workspace is archived and read-only. Restore it first." });
-  }
-
-  const result = await prisma.scanResult.findFirst({
-    where: { id: resultId, job: { batch: { workspaceId } } },
-    select: { checkedAt: true },
-  });
-  if (!result) return res.status(404).json({ error: "Scan result not found" });
-  if (!result.checkedAt) return res.status(409).json({ error: "Scan result is still processing" });
-  res.locals.assignmentTarget = { workspaceId, scanResultId: resultId };
+  const scanResultId = parseUserOrWorkspaceId(req.params.resultId);
+  if (!workspaceId || !scanResultId) return res.status(400).json({ error: "Invalid workspace or result ID" });
+  res.locals.assignmentTarget = { workspaceId, scanResultId };
   return next();
+}
+
+function assignmentWrite(req, res, operation) {
+  return scanWrite(req, res, async (tx, userId) => {
+    const { workspaceId, scanResultId } = res.locals.assignmentTarget;
+    const failure = await workspaceAccess(tx, workspaceId, userId, "assign");
+    if (failure) {
+      if (failure.status === 403) logDenied(req, res, workspaceId, "NOT_OWNER_OR_ADMIN");
+      return failure;
+    }
+    const result = await tx.scanResult.findFirst({
+      where: { id: scanResultId, job: { batch: { workspaceId } } },
+      select: { checkedAt: true },
+    });
+    if (!result) return notFound("Scan result");
+    if (!result.checkedAt) return { status: 409, error: "Scan result is still processing" };
+    return operation(tx, { workspaceId, scanResultId, userId });
+  });
 }
 
 const assignmentPath = "/workspaces/:workspaceId/results/:resultId/assignment";
 
-router.put(assignmentPath, requireAccount, requireAssignableResult, async (req, res) => {
-  const { assigneeId } = req.body ?? {};
+router.put(assignmentPath, requireAccount, requireSeoUser, assignmentTarget, async (req, res) => {
+  const { assigneeId, restart = false } = req.body ?? {};
   if (!Number.isInteger(assigneeId) || assigneeId < 1 || assigneeId > 2147483647) {
     return res.status(400).json({ error: "Provide a valid assignee account ID" });
   }
+  if (typeof restart !== "boolean") return res.status(400).json({ error: "Restart must be a boolean" });
 
-  const { workspaceId, scanResultId } = res.locals.assignmentTarget;
-  const assignee = await prisma.workspaceMember.findFirst({
-    where: { workspaceId, userId: assigneeId, user: { accountStatus: "ACTIVE" } },
-    select: { userId: true },
+  const assignment = await assignmentWrite(req, res, async (tx, { workspaceId, scanResultId, userId }) => {
+    const assignee = await tx.workspaceMember.findFirst({
+      where: { workspaceId, userId: assigneeId, user: { accountStatus: "ACTIVE", internalRole: "USER" } },
+      select: { role: true, workspace: { select: memberPermissionSelect } },
+    });
+    if (!assignee) return notFound("Active workspace assignee");
+    const failure = memberPermissionDenied(assignee.workspace, assignee.role, "review");
+    if (failure) return { ...failure, error: "The selected assignee cannot review in this workspace." };
+    const latest = await tx.reviewAssignment.findFirst({ where: { scanResultId }, orderBy: { id: "desc" } });
+    if (latest?.assigneeId === assigneeId &&
+        (latest.status === "OPEN" || (latest.status === "COMPLETED" && !restart))) {
+      return latest;
+    }
+    const now = new Date();
+    if (latest?.status === "OPEN") {
+      await cancelAssignments(tx, { id: latest.id }, "REASSIGNED", userId, now);
+    }
+    return tx.reviewAssignment.create({ data: { scanResultId, assigneeId, assignedById: userId, assignedAt: now } });
   });
-  if (!assignee) return res.status(404).json({ error: "Active workspace member not found" });
-
-  const details = { assigneeId, assignedById: res.locals.account.id, assignedAt: new Date() };
-  const assignment = await prisma.reviewAssignment.upsert({
-    where: { scanResultId },
-    create: { scanResultId, ...details },
-    update: details,
-  });
+  if (assignment.error) return deny(res, assignment);
   return res.json({ assignment });
 });
 
-router.delete(assignmentPath, requireAccount, requireAssignableResult, async (_req, res) => {
-  const { count } = await prisma.reviewAssignment.deleteMany({
-    where: { scanResultId: res.locals.assignmentTarget.scanResultId },
+router.delete(assignmentPath, requireAccount, requireSeoUser, assignmentTarget, async (req, res) => {
+  const result = await assignmentWrite(req, res, async (tx, { scanResultId, userId }) => {
+    const latest = await tx.reviewAssignment.findFirst({ where: { scanResultId }, orderBy: { id: "desc" } });
+    if (!latest) return notFound("Review assignment");
+    if (latest.status === "COMPLETED") return { status: 409, error: "Review assignment is already completed" };
+    if (latest.status === "OPEN") await cancelAssignments(tx, { id: latest.id }, "CANCELLED_BY_MANAGER", userId);
+    return latest;
   });
-  if (!count) return res.status(404).json({ error: "Review assignment not found" });
+  if (result.error) return deny(res, result);
   return res.sendStatus(204);
 });
 
-router.get("/review-assignments", requireAccount, async (_req, res) => {
+router.get(assignmentPath, requireAccount, requireSeoUser, assignmentTarget, async (_req, res) => {
+  const { workspaceId, scanResultId } = res.locals.assignmentTarget;
+  const userId = res.locals.account.id;
+  const result = await prisma.scanResult.findFirst({
+    where: { id: scanResultId, job: { batch: { workspaceId, workspace: workspaceMembership(userId) } } },
+    select: {
+      reviewAssignments: {
+        where: { OR: [
+          { assigneeId: userId },
+          { scanResult: { job: { batch: { workspace: { members: { some: { userId, role: { in: ["OWNER", "ADMIN"] } } } } } } } },
+        ] },
+        orderBy: { id: "desc" },
+      },
+    },
+  });
+  if (!result) return deny(res, notFound("Scan result"));
+  return res.json({ assignments: result.reviewAssignments });
+});
+
+router.get("/review-assignments", requireAccount, requireSeoUser, async (req, res) => {
+  const status = req.query.status;
+  if (status !== undefined && !["OPEN", "COMPLETED", "CANCELLED", "ALL"].includes(status)) {
+    return res.status(400).json({ error: "Invalid assignment status filter" });
+  }
   const assigneeId = res.locals.account.id;
   const assignments = await prisma.reviewAssignment.findMany({
     where: {
       assigneeId,
-      scanResult: { job: { batch: { workspace: { members: { some: { userId: assigneeId } } } } } },
+      status: status === "ALL" ? undefined : status ?? { in: ["OPEN", "COMPLETED"] },
+      scanResult: { job: { batch: { workspace: workspaceMembership(assigneeId) } } },
     },
     orderBy: [{ assignedAt: "desc" }, { id: "desc" }],
     include: {
-      scanResult: { select: { scanJobId: true, job: { select: { batch: { select: { workspaceId: true } } } } } },
+      scanResult: { select: {
+        scanJobId: true,
+        url: { select: { originalUrl: true } },
+        job: { select: { batch: { select: { workspaceId: true, workspace: workspaceActionSelect(assigneeId) } } } },
+      } },
     },
   });
   return res.json({
@@ -425,6 +598,12 @@ router.get("/review-assignments", requireAccount, async (_req, res) => {
       ...assignment,
       scanJobId: scanResult.scanJobId,
       workspaceId: scanResult.job.batch.workspaceId,
+      workspaceStatus: scanResult.job.batch.workspace.status,
+      reviewPaused: assignment.status === "OPEN" && (
+        scanResult.job.batch.workspace.status !== "ACTIVE" ||
+        Boolean(memberPermissionDenied(scanResult.job.batch.workspace, scanResult.job.batch.workspace.members[0]?.role, "review"))
+      ),
+      originalUrl: scanResult.url.originalUrl,
     })),
   });
 });
@@ -435,6 +614,9 @@ router.get("/review-assignments", requireAccount, async (_req, res) => {
 // Modified by: Amiel Chavez
 // Modified date: 20261122
 const inviteLifetimeMs = 24 * 60 * 60 * 1000;
+const { rateWindow } = require("../lib/mailRateLimit");
+const allowInviteCreation = rateWindow(30, 60 * 60_000);
+const allowInviteAcceptance = rateWindow(30, 60_000);
 
 router.post("/workspaces/:workspaceId/invitations", requireAccount, requireWorkspaceOwner, requireActiveWorkspace, async (req, res) => {
   // SRS FR-2.2 (updated 20261207): invite by email, or by account ID as before.
@@ -447,6 +629,9 @@ router.post("/workspaces/:workspaceId/invitations", requireAccount, requireWorks
   }
 
   const workspaceId = res.locals.workspaceId;
+  if (!allowInviteCreation(res.locals.account.id)) {
+    return res.status(429).json({ error: "Too many invitations. Try again later." });
+  }
   const invitee = await prisma.user.findFirst({
     where: { ...(byEmail ? { email: normalizedEmail } : { id: inviteeId }), accountStatus: "ACTIVE" },
     select: { id: true, email: true, fullName: true, workspaceMemberships: { where: { workspaceId }, select: { workspaceId: true } } },
@@ -459,38 +644,62 @@ router.post("/workspaces/:workspaceId/invitations", requireAccount, requireWorks
   if (invitee.workspaceMemberships.length) {
     return res.status(409).json({ error: "Account is already a workspace member" });
   }
-  // SRS FR-2.2: reject duplicate invitations while one is still pending.
-  const pending = await prisma.workspaceInvite.findFirst({
-    where: { workspaceId, inviteeId: invitee.id, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
-    select: { id: true },
-  });
-  if (pending) return res.status(409).json({ error: "This person already has a pending invitation. Revoke it first to send a new one." });
-
   const token = randomBytes(32).toString("base64url");
-  const invitation = await prisma.workspaceInvite.create({
-    data: { workspaceId, inviteeId: invitee.id, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + inviteLifetimeMs) },
-    select: { id: true, workspaceId: true, inviteeId: true, expiresAt: true },
+  const result = await lifecycleTransaction(async (tx) => {
+    if (!await currentActor(tx, req, res)) return { error: "Sign-in required" };
+    const activeInvitee = await tx.user.findFirst({ where: { id: invitee.id, accountStatus: "ACTIVE" }, select: { id: true } });
+    const owner = await tx.workspaceMember.findFirst({ where: { workspaceId, userId: res.locals.account.id, role: "OWNER" }, select: { userId: true } });
+    if (!activeInvitee || !owner) return { error: "An active owner and invitee are required" };
+    // Serialize invitation creation and acceptance for this workspace.
+    const [workspace] = await tx.$queryRaw`
+      SELECT workspace_status AS status FROM workspace WHERE workspace_id = ${workspaceId} FOR UPDATE
+    `;
+    if (workspace?.status !== "ACTIVE") return { error: "Workspace is not active" };
+    const member = await tx.workspaceMember.findFirst({
+      where: { workspaceId, userId: invitee.id },
+      select: { userId: true },
+    });
+    if (member) return { error: "Account is already a workspace member" };
+    const pending = await tx.workspaceInvite.findFirst({
+      where: { workspaceId, inviteeId: invitee.id, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
+    if (pending) return { error: "This person already has a pending invitation. Revoke it first to send a new one." };
+    const invitation = await tx.workspaceInvite.create({
+      data: { workspaceId, inviteeId: invitee.id, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + inviteLifetimeMs) },
+      select: { id: true, workspaceId: true, inviteeId: true, expiresAt: true },
+    });
+    return { invitation };
   });
+  if (result.error) return res.status(409).json({ error: result.error });
+  const { invitation } = result;
   logSecurity(req, res, { event_type: "INVITATION_CREATED", action: "CREATE_INVITATION", metadata: { invitation_id: invitation.id, invitee_user_id: invitee.id, by_email: byEmail } });
 
   const emailed = await sendMail({
     to: invitee.email,
     kind: "WORKSPACE_INVITATION",
-    subject: `You're invited to the workspace "${res.locals.workspace.name}"`,
+    subject: "You're invited to a TraceLink workspace",
     text: `Hello ${invitee.fullName},\n\n${res.locals.account.fullName} invited you to the TraceLink workspace "${res.locals.workspace.name}". Sign in and open this link within 24 hours to join:\n${webLink(`/workspaces?invite=${token}`)}\n\nOr paste this code under Workspaces > Join with a code:\n${token}`,
   });
-  return res.status(201).json({ invitation, token, emailed });
+  return res.status(201).set("Cache-Control", "no-store").json({ invitation, token, emailed });
 });
 
-router.delete("/workspaces/:workspaceId/invitations/:inviteId", requireAccount, requireWorkspaceOwner, async (req, res) => {
+router.delete("/workspaces/:workspaceId/invitations/:inviteId", requireAccount, requireSeoUser, requireWorkspaceOwner, async (req, res) => {
   const id = parseUserOrWorkspaceId(req.params.inviteId);
   if (!id) return res.status(400).json({ error: "Invalid invitation ID" });
 
-  const { count } = await prisma.workspaceInvite.updateMany({
-    where: { id, workspaceId: res.locals.workspaceId, acceptedAt: null, revokedAt: null },
-    data: { revokedAt: new Date() },
+  const result = await scanWrite(req, res, async (tx, userId) => {
+    const workspaceId = res.locals.workspaceId;
+    if (!await tx.workspace.findFirst({ where: activeOwner(workspaceId, userId), select: { id: true } })) {
+      return workspaceChanged;
+    }
+    const { count } = await tx.workspaceInvite.updateMany({
+      where: { id, workspaceId, acceptedAt: null, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    return count ? {} : notFound("Pending invitation");
   });
-  if (!count) return res.status(404).json({ error: "Pending invitation not found" });
+  if (result.error) return deny(res, result);
   logSecurity(req, res, { event_type: "INVITATION_REVOKED", action: "REVOKE_INVITATION", metadata: { invitation_id: id } });
   return res.sendStatus(204);
 });
@@ -502,10 +711,27 @@ router.post("/workspace-invitations/accept", requireAccount, async (req, res) =>
   }
 
   const inviteeId = res.locals.account.id;
+  if (!allowInviteAcceptance(inviteeId)) {
+    return res.status(429).set("Retry-After", "60").json({ error: "Too many invitation attempts. Try again in a minute." });
+  }
   const tokenHash = hashToken(token);
   let member;
   try {
-    member = await prisma.$transaction(async (tx) => {
+    member = await lifecycleTransaction(async (tx) => {
+      if (!await currentActor(tx, req, res)) return null;
+      const invite = await tx.workspaceInvite.findUnique({
+        where: { tokenHash, inviteeId },
+        select: { workspaceId: true },
+      });
+      if (!invite) return null;
+      const [workspace] = await tx.$queryRaw`
+        SELECT workspace_status AS status FROM workspace WHERE workspace_id = ${invite.workspaceId} FOR UPDATE
+      `;
+      if (workspace?.status !== "ACTIVE") return null;
+      const owner = await tx.workspaceMember.findFirst({
+        where: { workspaceId: invite.workspaceId, role: "OWNER", user: { accountStatus: "ACTIVE" } }, select: { userId: true },
+      });
+      if (!owner) return null;
       const now = new Date();
       const { count } = await tx.workspaceInvite.updateMany({
         where: { tokenHash, inviteeId, revokedAt: null, acceptedAt: null, expiresAt: { gt: now } },
@@ -513,10 +739,6 @@ router.post("/workspace-invitations/accept", requireAccount, async (req, res) =>
       });
       if (!count) return null;
 
-      const invite = await tx.workspaceInvite.findUniqueOrThrow({
-        where: { tokenHash },
-        select: { workspaceId: true },
-      });
       return tx.workspaceMember.create({
         data: { workspaceId: invite.workspaceId, userId: inviteeId, role: "MEMBER" },
       });

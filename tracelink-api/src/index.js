@@ -34,14 +34,14 @@ app.get("/health", (req, res) => res.json({ status: "ok"}));
 // SRS Appendix D acceptance check: oversized uploads, malformed JSON and
 // unexpected errors answer with a usable JSON error and never a stack trace.
 // The full error stays in the server console and system_events.
-app.use("/api", (req, res) => res.status(404).json({ error: "This API route doesn't exist" }));
+app.use("/api", (req, res) => res.status(404).json({ error: "This API route doesn't exist", code: "ROUTE_NOT_FOUND", correlationId: res.locals.correlationId }));
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, _next) => {
-  if (err.type === "entity.parse.failed") return res.status(400).json({ error: "The request body isn't valid JSON" });
-  if (err.type === "entity.too.large") return res.status(413).json({ error: "The request body is too large" });
-  if (err.code === "LIMIT_FILE_SIZE") return res.status(413).json({ error: "The file is larger than 10 MB. Split it into smaller files." });
-  if (err.name === "MulterError") return res.status(400).json({ error: "The upload couldn't be read. Send one CSV or XLSX file in the field named file." });
+  if (err.type === "entity.parse.failed") return res.status(400).json({ error: "The request body isn't valid JSON", code: "INVALID_JSON", correlationId: res.locals.correlationId });
+  if (err.type === "entity.too.large") return res.status(413).json({ error: "The request body is too large", code: "BODY_TOO_LARGE", correlationId: res.locals.correlationId });
+  if (err.code === "LIMIT_FILE_SIZE") return res.status(413).json({ error: "The file is larger than 10 MB. Split it into smaller files.", code: "FILE_TOO_LARGE", correlationId: res.locals.correlationId });
+  if (err.name === "MulterError") return res.status(400).json({ error: "The upload couldn't be read. Send one CSV or XLSX file in the field named file.", code: "INVALID_UPLOAD", correlationId: res.locals.correlationId });
 
   console.error(err);
   logEvent("system_events", {
@@ -56,6 +56,7 @@ app.use((err, req, res, _next) => {
   if (res.headersSent) return undefined;
   return res.status(err.status && err.status < 500 ? err.status : 500).json({
     error: "Something went wrong on the server. Try again; if it keeps happening, contact support.",
+    code: "REQUEST_FAILED",
     correlationId: res.locals.correlationId,
   });
 });

@@ -1,4 +1,5 @@
 const prisma = require("./prisma");
+const { effectiveStatus, latestJobReviews } = require("./resultReview");
 
 // Findings are derived from PAGE_ANALYSIS. They only exist for pages that
 // were retrieved and analyzed.
@@ -30,11 +31,11 @@ function findingsFor(pageAnalysis) {
 //   INVALID / DUPLICATE  -> excluded at upload, never scanned
 //   PENDING              -> valid URL with no scan result yet
 //   anything else        -> the technical status from the scan result
-function rowStatus(url, result) {
+function rowStatus(url, result, latestReview) {
   if (url.inputStatus === "INVALID") return "INVALID";
   if (url.inputStatus === "DUPLICATE") return "DUPLICATE";
   if (!result) return "PENDING";
-  return result.technicalStatus || "UNKNOWN";
+  return effectiveStatus(result.technicalStatus, latestReview) || "UNKNOWN";
 }
 
 function parseList(value) {
@@ -76,7 +77,7 @@ function aiTokens(ai) {
 // options.full = true adds the long fields (text excerpt, content fingerprint).
 // The results screen refreshes every second, so it leaves them out.
 async function getJobRows(jobId, filters = { status: [], finding: [], ai: [], q: "" }, options = {}) {
-  const job = await prisma.scanJob.findUnique({
+  const jobQuery = prisma.scanJob.findUnique({
     where: { id: jobId },
     include: {
       batch: {
@@ -86,6 +87,7 @@ async function getJobRows(jobId, filters = { status: [], finding: [], ai: [], q:
             include: {
               results: {
                 where: { scanJobId: jobId },
+                orderBy: { id: "desc" },
                 take: 1,
                 include: {
                   pageAnalysis: {
@@ -103,14 +105,24 @@ async function getJobRows(jobId, filters = { status: [], finding: [], ai: [], q:
       },
     },
   });
+  const [job, latestReviews] = await prisma.$transaction(
+    [jobQuery, latestJobReviews(prisma, jobId)],
+    { isolationLevel: "RepeatableRead" },
+  );
   if (!job) return null;
 
   const rowNumberById = new Map(job.batch.urls.map((u) => [u.id, u.sourceRowNumber]));
+  const reviewByResult = new Map(latestReviews.map(({ scanResultId, ...review }) => [scanResultId, review]));
 
+  const selected = new Set(job.selectedUrlIds);
   const allRows = job.batch.urls.map((url) => {
     const result = url.results[0] || null;
     const pa = result?.pageAnalysis || null;
     const counts = pa?.headings?.counts || {};
+    const latestReview = reviewByResult.get(result?.id) ?? null;
+    const notSelected = selected.size && url.isProcessable && !selected.has(url.id);
+    const originalStatus = notSelected ? "NOT_SELECTED" : rowStatus(url, result);
+    const status = notSelected ? "NOT_SELECTED" : rowStatus(url, result, latestReview);
 
     const row = {
       urlId: url.id,
@@ -121,7 +133,11 @@ async function getJobRows(jobId, filters = { status: [], finding: [], ai: [], q:
       inputStatus: url.inputStatus,
       invalidReason: url.invalidReason,
       duplicateOfRow: url.duplicateOfUrlId ? rowNumberById.get(url.duplicateOfUrlId) ?? null : null,
-      status: rowStatus(url, result),
+      status,
+      originalStatus,
+      automatedStatus: result?.technicalStatus ?? null,
+      effectiveStatus: status,
+      latestReview,
       httpStatus: result?.httpStatusCode ?? null,
       finalUrl: result?.finalUrl ?? null,
       redirectCount: result ? result.redirectCount : null,
@@ -153,10 +169,12 @@ async function getJobRows(jobId, filters = { status: [], finding: [], ai: [], q:
   });
 
   const byStatus = {};
+  const byOriginalStatus = {};
   const findings = {};
   const ai = {};
   for (const r of allRows) {
     byStatus[r.status] = (byStatus[r.status] || 0) + 1;
+    byOriginalStatus[r.originalStatus] = (byOriginalStatus[r.originalStatus] || 0) + 1;
     for (const f of r.findings) findings[f] = (findings[f] || 0) + 1;
     // Only rows that were actually checked count toward the AI breakdown.
     if (r.checkedAt) for (const t of aiTokens(r.ai)) ai[t] = (ai[t] || 0) + 1;
@@ -170,6 +188,7 @@ async function getJobRows(jobId, filters = { status: [], finding: [], ai: [], q:
     scannedCount: allRows.filter((r) => r.checkedAt).length,
     analyzedCount: allRows.filter((r) => r.analysisStatus).length,
     byStatus,
+    byOriginalStatus,
     findings,
     ai,
   };
@@ -195,4 +214,4 @@ async function getJobRows(jobId, filters = { status: [], finding: [], ai: [], q:
   return { job, rows, summary };
 }
 
-module.exports = { getJobRows, parseFilters, FINDING_TYPES };
+module.exports = { getJobRows, parseFilters, FINDING_TYPES, aiTokens };

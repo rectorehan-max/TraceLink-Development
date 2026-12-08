@@ -1,0 +1,1 @@
+ALTER TABLE "scan_job" ADD COLUMN "selected_url_ids" INTEGER[] NOT NULL DEFAULT ARRAY[]::INTEGER[], ADD COLUMN "revalidation_depth" INTEGER NOT NULL DEFAULT 0;

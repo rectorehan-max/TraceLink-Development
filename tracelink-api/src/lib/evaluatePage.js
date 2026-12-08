@@ -14,7 +14,8 @@ const allowed = {
 };
 
 // Who produces evaluations. A stored evaluation is only reused while these match.
-const EVALUATOR = { provider: "mock", model: "deterministic-v1" };
+// Bump the rubric suffix when criteria, output interpretation or prompt changes.
+const EVALUATOR = { provider: "mock", model: "deterministic-v1+rubric-v1" };
 
 // Only an analyzed page with a target keyword is sent to the evaluator.
 function isEvaluable(page, targetKeyword) {

@@ -6,6 +6,8 @@ const { parseUrlFile } = require("../lib/parseUrlFile");
 const { normalizeUrl } = require("../lib/normalizeUrl");
 const { requireAccount } = require("../lib/accountSession");
 
+const { requireSeoUser, batchScope, workspaceAccess, scanWrite, deny } = require("../lib/scanAuthorization");
+
 const router = express.Router();
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -15,7 +17,7 @@ const upload = multer({
 // POST /api/batches
 // Accepts a CSV or XLSX upload, normalizes every row, flags
 // invalid and duplicate rows, and stores a URL_BATCH. Does NOT start scanning.
-router.post("/batches", requireAccount, upload.single("file"), async (req, res) => {
+router.post("/batches", requireAccount, requireSeoUser, upload.single("file"), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: "A CSV or XLSX file is required (field name: file)" });
   }
@@ -23,7 +25,6 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
   // <---- Workspace Upload Scope START ---->
   // Modified by: Amiel Chavez
   // Modified date: 20261122
-  const userId = res.locals.account.id;
   const requestedWorkspace = req.body?.workspaceId;
   const workspaceId = requestedWorkspace === undefined ? null : Number(requestedWorkspace);
   if (requestedWorkspace !== undefined &&
@@ -89,72 +90,63 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
   const invalidCount = rows.filter((r) => r.inputStatus === "INVALID").length;
   const duplicateCount = rows.filter((r) => r.inputStatus === "DUPLICATE").length;
 
-  const batch = await prisma.$transaction(
-    async (tx) => {
-      if (workspaceId !== null) {
-        const member = await tx.workspaceMember.findUnique({
-          where: { workspaceId_userId: { workspaceId, userId } },
-          select: { userId: true, workspace: { select: { status: true } } },
-        });
-        if (!member) return null;
-        // SRS FR-2.6: an archived workspace is read-only (added 20261207).
-        if (member.workspace.status === "ARCHIVED") return { archived: true };
-      }
+  const batch = await scanWrite(req, res, async (tx, userId) => {
+    if (workspaceId !== null) {
+      const failure = await workspaceAccess(tx, workspaceId, userId, "submit");
+      if (failure) return failure;
+    }
 
-      const created = await tx.urlBatch.create({
-        data: {
-          uploadedByUserId: userId,
-          workspaceId,
-          targetKeyword,
-          batchName: req.file.originalname.replace(/\.[^.]+$/, "").slice(0, 150),
-          sourceFilename: req.file.originalname.slice(0, 255),
-          sourceFileType: parsed.fileType,
-          totalRows: rows.length,
-          validCount,
-          invalidCount,
-          duplicateCount,
-        },
+    const created = await tx.urlBatch.create({
+      data: {
+        uploadedByUserId: userId,
+        workspaceId,
+        targetKeyword,
+        batchName: req.file.originalname.replace(/\.[^.]+$/, "").slice(0, 150),
+        sourceFilename: req.file.originalname.slice(0, 255),
+        sourceFileType: parsed.fileType,
+        totalRows: rows.length,
+        validCount,
+        invalidCount,
+        duplicateCount,
+      },
+    });
+
+    // createManyAndReturn keeps insertion order, so index i = rows[i].
+    const inserted = await tx.url.createManyAndReturn({
+      data: rows.map((r) => ({
+        urlBatchId: created.id,
+        sourceRowNumber: r.sourceRowNumber,
+        originalUrl: r.originalUrl,
+        normalizedUrl: r.normalizedUrl,
+        urlFingerprint: r.urlFingerprint,
+        inputStatus: r.inputStatus,
+        invalidReason: r.invalidReason,
+        isProcessable: r.isProcessable,
+      })),
+      select: { id: true, sourceRowNumber: true },
+    });
+    const idByRow = new Map(inserted.map((u) => [u.sourceRowNumber, u.id]));
+
+    // Point each duplicate at its first (canonical) occurrence.
+    const dupsByCanonical = new Map();
+    rows.forEach((r) => {
+      if (r.duplicateOfIndex === null) return;
+      const canonicalId = idByRow.get(rows[r.duplicateOfIndex].sourceRowNumber);
+      const list = dupsByCanonical.get(canonicalId) ?? [];
+      list.push(idByRow.get(r.sourceRowNumber));
+      dupsByCanonical.set(canonicalId, list);
+    });
+    for (const [canonicalId, dupIds] of dupsByCanonical) {
+      await tx.url.updateMany({
+        where: { id: { in: dupIds } },
+        data: { duplicateOfUrlId: canonicalId },
       });
+    }
 
-      // createManyAndReturn keeps insertion order, so index i = rows[i].
-      const inserted = await tx.url.createManyAndReturn({
-        data: rows.map((r) => ({
-          urlBatchId: created.id,
-          sourceRowNumber: r.sourceRowNumber,
-          originalUrl: r.originalUrl,
-          normalizedUrl: r.normalizedUrl,
-          urlFingerprint: r.urlFingerprint,
-          inputStatus: r.inputStatus,
-          invalidReason: r.invalidReason,
-          isProcessable: r.isProcessable,
-        })),
-        select: { id: true, sourceRowNumber: true },
-      });
-      const idByRow = new Map(inserted.map((u) => [u.sourceRowNumber, u.id]));
+    return created;
+  }, { timeout: 30000 });
 
-      // Point each duplicate at its first (canonical) occurrence.
-      const dupsByCanonical = new Map();
-      rows.forEach((r) => {
-        if (r.duplicateOfIndex === null) return;
-        const canonicalId = idByRow.get(rows[r.duplicateOfIndex].sourceRowNumber);
-        const list = dupsByCanonical.get(canonicalId) ?? [];
-        list.push(idByRow.get(r.sourceRowNumber));
-        dupsByCanonical.set(canonicalId, list);
-      });
-      for (const [canonicalId, dupIds] of dupsByCanonical) {
-        await tx.url.updateMany({
-          where: { id: { in: dupIds } },
-          data: { duplicateOfUrlId: canonicalId },
-        });
-      }
-
-      return created;
-    },
-    { timeout: 30000 }
-  );
-
-  if (!batch) return res.status(404).json({ error: "Workspace not found" });
-  if (batch.archived) return res.status(409).json({ error: "This workspace is archived and read-only. Save the scan to Personal or restore the workspace." });
+  if (batch.error) return deny(res, batch);
 
   return res.status(201).json({
     batchId: batch.id,
@@ -174,16 +166,13 @@ router.post("/batches", requireAccount, upload.single("file"), async (req, res) 
 // SRS FR-4.1 / UC-02 alternative flow 1: a prepared batch can be kept without
 // scanning. GET /api/batches/saved lists the caller's personal batches and the
 // batches of their workspaces that have never been scanned, newest first.
-router.get("/batches/saved", requireAccount, async (_req, res) => {
+router.get("/batches/saved", requireAccount, requireSeoUser, async (_req, res) => {
   const userId = res.locals.account.id;
   const batches = await prisma.urlBatch.findMany({
     where: {
       scanJobs: { none: {} },
       validCount: { gt: 0 }, // a batch with no usable URL can't be scanned
-      OR: [
-        { workspaceId: null, uploadedByUserId: userId },
-        { workspace: { members: { some: { userId } } } },
-      ],
+      ...batchScope(userId),
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 50,

@@ -46,9 +46,18 @@ const readQueue = boundedProbe(async () => {
 // SRS FR-8.7 (added 20261207): live workers from their Redis heartbeats, and
 // URL failures by type over the last 24 hours.
 const readWorkers = boundedProbe(async () => {
-  const keys = await connection.keys("tracelink:worker:*");
-  const values = keys.length ? await connection.mget(keys) : [];
-  return values.filter(Boolean).map((value) => JSON.parse(value)).sort((a, b) => a.id.localeCompare(b.id));
+  const workers = new Map();
+  let cursor = "0";
+  do {
+    const [next, keys] = await connection.scan(cursor, "MATCH", "tracelink:worker:*", "COUNT", 100);
+    const values = keys.length ? await connection.mget(keys) : [];
+    for (const value of values.filter(Boolean)) {
+      const worker = JSON.parse(value);
+      workers.set(worker.id, worker);
+    }
+    cursor = next;
+  } while (cursor !== "0");
+  return [...workers.values()].sort((a, b) => a.id.localeCompare(b.id));
 });
 
 const readFailures = boundedProbe(async () => {

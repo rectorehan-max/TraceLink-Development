@@ -38,6 +38,7 @@ async function finishJob(tx, job, status, counts = {}) {
 
 async function recordScanOutcome(jobId, urlId, data) {
   const finished = await withProcessingJob(jobId, async (tx, job) => {
+    if (job.selectedUrlIds.length && !job.selectedUrlIds.includes(urlId)) return null;
     const existing = await tx.scanResult.findFirst({
       where: { scanJobId: jobId, urlId, checkedAt: { not: null } },
       select: { id: true },

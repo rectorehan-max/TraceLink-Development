@@ -16,7 +16,7 @@ const HOUR_MS = 60 * 60 * 1000;
 
 function freshnessHours() {
   const hours = Number(process.env.CACHE_FRESHNESS_HOURS);
-  return hours > 0 ? hours : 168;
+  return Number.isFinite(hours) && hours > 0 ? hours : 168;
 }
 
 const fingerprintOf = (normalizedUrl) => createHash("sha256").update(normalizedUrl).digest("hex");
@@ -28,7 +28,7 @@ function scopeOf(batch) {
     : { scopeKey: `w:${batch.workspaceId}`, workspaceId: batch.workspaceId, ownerUserId: null };
 }
 
-const sameKeyword = (a, b) => String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+const sameKeyword = (a, b) => String(a ?? "").trim() === String(b ?? "").trim();
 
 // A stored evaluation is reused only when it finished, is for the same keyword
 // and came from the same evaluator. Otherwise the AI step runs again.
@@ -47,6 +47,7 @@ function canReuseEvaluation(evaluation, targetKeyword) {
 const REUSE_SELECT = {
   id: true,
   urlFingerprint: true,
+  normalizedUrl: true,
   scanResult: {
     select: {
       technicalStatus: true,
@@ -85,9 +86,9 @@ const REUSE_SELECT = {
 };
 
 // Fresh records for these links in one scope, keyed by URL fingerprint.
-async function findFreshRecords(scope, fingerprints) {
+async function findFreshRecords(scope, fingerprints, db) {
   if (!fingerprints.length) return new Map();
-  const records = await prisma.cacheRecord.findMany({
+  const records = await db.cacheRecord.findMany({
     where: {
       scopeKey: scope.scopeKey,
       urlFingerprint: { in: fingerprints },
@@ -125,16 +126,16 @@ function buildCachedOutcome(record, targetKeyword) {
 
 // Used by the API when a scan is submitted. `reusable` links can be saved
 // straight away without the worker; `pending` links still go to the queue.
-async function findReusable(batch) {
+async function findReusable(batch, db = prisma) {
   const scope = scopeOf(batch);
   const fingerprints = batch.urls.map((url) => fingerprintOf(url.normalizedUrl));
-  const records = await findFreshRecords(scope, fingerprints);
+  const records = await findFreshRecords(scope, fingerprints, db);
 
   const reusable = [];
   const pending = [];
   batch.urls.forEach((url, index) => {
     const record = records.get(fingerprints[index]);
-    const built = record ? buildCachedOutcome(record, batch.targetKeyword) : null;
+    const built = record?.normalizedUrl === url.normalizedUrl ? buildCachedOutcome(record, batch.targetKeyword) : null;
     if (built && !built.needsEvaluation) reusable.push({ url, outcome: built.outcome });
     else pending.push(url);
   });
@@ -142,18 +143,18 @@ async function findReusable(batch) {
 }
 
 // Used by the worker as a safety net, and for links that only need a new AI
-// evaluation. Retry jobs always check the page again.
+// evaluation. D-04 jobs may reuse work that became fresh after selection.
 async function loadCachedOutcome(jobId, normalizedUrl, targetKeyword) {
   const job = await prisma.scanJob.findUnique({
     where: { id: jobId },
-    select: { retryOfJobId: true, batch: { select: { workspaceId: true, uploadedByUserId: true } } },
+    select: { retryOfJobId: true, revalidationDepth: true, batch: { select: { workspaceId: true, uploadedByUserId: true } } },
   });
-  if (!job || job.retryOfJobId !== null) return null;
+  if (!job || (job.retryOfJobId !== null && !job.revalidationDepth)) return null;
 
   const fingerprint = fingerprintOf(normalizedUrl);
-  const records = await findFreshRecords(scopeOf(job.batch), [fingerprint]);
+  const records = await findFreshRecords(scopeOf(job.batch), [fingerprint], prisma);
   const record = records.get(fingerprint);
-  return record ? buildCachedOutcome(record, targetKeyword) : null;
+  return record?.normalizedUrl === normalizedUrl ? buildCachedOutcome(record, targetKeyword) : null;
 }
 // <---- Cache Lookup END ---->
 
@@ -166,10 +167,15 @@ async function refreshCacheRecord(tx, urlBatchId, urlId, result) {
   if (result.cacheHit || result.technicalStatus === "WORKER_TASK_FAILED") return;
 
   const [batch, url] = await Promise.all([
-    tx.urlBatch.findUnique({ where: { id: urlBatchId }, select: { workspaceId: true, uploadedByUserId: true } }),
+    tx.urlBatch.findUnique({
+      where: { id: urlBatchId },
+      select: { workspaceId: true, uploadedByUserId: true, workspace: { select: { status: true } } },
+    }),
     tx.url.findUnique({ where: { id: urlId }, select: { normalizedUrl: true } }),
   ]);
   if (!batch || !url?.normalizedUrl) return;
+  // Legacy jobs accepted before D-03 can still finish in an archived workspace.
+  if (batch.workspace && batch.workspace.status !== "ACTIVE") return;
 
   const scope = scopeOf(batch);
   const urlFingerprint = fingerprintOf(url.normalizedUrl);

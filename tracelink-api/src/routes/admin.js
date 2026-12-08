@@ -1,3 +1,4 @@
+const { cancelAssignments } = require("../lib/reviewAssignment");
 // Created date: 20261207
 // System Administrator tools from SRS v0.3:
 //   FR-8.4 view platform user accounts and manage access control
@@ -8,6 +9,9 @@ const express = require("express");
 const prisma = require("../lib/prisma");
 const { requireAccount, requireInternalRole } = require("../lib/accountSession");
 const { logEvent, logSecurity } = require("../lib/logger");
+
+const { lifecycleTransaction, currentActor, confirmWithPassword, losesLastAdmin, deactivationBlock, supportAssignmentBlock,
+  revokeCredentials, releaseWork, rejectTransition, notifyLifecycle } = require("../lib/accountLifecycle");
 
 const router = express.Router();
 const requireAdmin = requireInternalRole("ADMIN");
@@ -76,49 +80,64 @@ router.patch("/admin/users/:userId", requireAccount, requireAdmin, async (req, r
     return res.status(409).json({ error: "You can't change your own role or status. Ask another administrator." });
   }
 
-  const target = await prisma.user.findUnique({ where: { id: userId }, select: { internalRole: true, accountStatus: true } });
-  if (!target) return res.status(404).json({ error: "Account not found" });
-  if (target.accountStatus === "DELETED") return res.status(409).json({ error: "Deleted accounts can't be changed" });
+  const action = "ADMIN_CHANGE_ACCOUNT";
+  const passwordHash = await confirmWithPassword(req, res, action);
+  if (!passwordHash) return;
 
-  // Keep at least one active administrator.
-  const losesAdmin = target.internalRole === "ADMIN" && target.accountStatus === "ACTIVE" &&
-    ((internalRole && internalRole !== "ADMIN") || (accountStatus && accountStatus !== "ACTIVE"));
-  if (losesAdmin) {
-    const activeAdmins = await prisma.user.count({ where: { internalRole: "ADMIN", accountStatus: "ACTIVE" } });
-    if (activeAdmins <= 1) return res.status(409).json({ error: "TraceLink needs at least one active administrator" });
-  }
+  const result = await lifecycleTransaction(async (tx) => {
+    const actor = await currentActor(tx, req, res, passwordHash);
+    if (actor?.internalRole !== "ADMIN") {
+      return { status: 403, code: "ADMIN_REAUTHENTICATION_REQUIRED", error: "Administrator authorization required" };
+    }
+    await tx.$queryRaw`SELECT user_id FROM "user" WHERE user_id = ${userId} FOR UPDATE`;
+    const target = await tx.user.findUnique({ where: { id: userId } });
+    if (!target) return { status: 404, code: "ACCOUNT_NOT_FOUND", error: "Account not found" };
+    if (target.accountStatus === "DELETED") return { code: "ACCOUNT_DELETED", error: "Deleted accounts can't be changed" };
 
-  const data = {};
-  if (internalRole !== undefined) data.internalRole = internalRole;
-  if (accountStatus !== undefined && accountStatus !== target.accountStatus) {
-    data.accountStatus = accountStatus;
-    data.statusChangedAt = new Date();
-  }
-  const signOut = data.accountStatus && data.accountStatus !== "ACTIVE";
-  const user = await prisma.$transaction(async (tx) => {
-    const updated = await tx.user.update({
+    const role = internalRole ?? target.internalRole;
+    const status = accountStatus ?? target.accountStatus;
+    const statusChanged = status !== target.accountStatus;
+    const roleChanged = role !== target.internalRole;
+    if (statusChanged && status !== "ACTIVE") {
+      const block = await deactivationBlock(tx, target, role, status);
+      if (block) return block;
+    } else if (await losesLastAdmin(tx, target, role, status)) {
+      return { code: "LAST_ACTIVE_ADMIN", error: "TraceLink needs at least one active administrator" };
+    }
+
+    if (target.internalRole === "SUPPORT" && role !== "SUPPORT") {
+      const block = await supportAssignmentBlock(tx, userId);
+      if (block) return block;
+    }
+
+    const now = new Date();
+    if (roleChanged || statusChanged) await revokeCredentials(tx, userId, now);
+    if (statusChanged && status !== "ACTIVE") await releaseWork(tx, userId, now);
+    if (roleChanged && role !== "USER" && status === "ACTIVE") {
+      await cancelAssignments(tx, { assigneeId: userId }, "ASSIGNEE_INELIGIBLE", actor.id, now);
+    }
+    const user = await tx.user.update({
       where: { id: userId },
-      data,
+      data: { internalRole: role, accountStatus: status, ...(statusChanged && { statusChangedAt: now }) },
       select: { id: true, fullName: true, email: true, internalRole: true, accountStatus: true, createdAt: true, statusChangedAt: true },
     });
-    // A role change takes effect on the next request; a deactivated account is signed out now.
-    if (signOut) await tx.accountSession.deleteMany({ where: { userId } });
-    return updated;
+    return { user, roleChanged, statusChanged, formerStatus: target.accountStatus, formerRole: target.internalRole };
   });
 
-  if (internalRole !== undefined && internalRole !== target.internalRole) {
+  if (result.error) return rejectTransition(req, res, action, result);
+  const { user, roleChanged, statusChanged, formerStatus, formerRole } = result;
+  if (roleChanged) {
     logSecurity(req, res, {
-      event_type: "INTERNAL_ROLE_CHANGED",
-      action: "CHANGE_INTERNAL_ROLE",
-      metadata: { target_user_id: userId, from: target.internalRole, to: internalRole },
+      event_type: "INTERNAL_ROLE_CHANGED", action: "CHANGE_INTERNAL_ROLE",
+      metadata: { target_user_id: userId, from: formerRole, to: user.internalRole },
     });
   }
-  if (data.accountStatus) {
+  if (statusChanged) {
     logSecurity(req, res, {
-      event_type: "ACCOUNT_STATUS_CHANGED",
-      action: "CHANGE_ACCOUNT_STATUS",
-      metadata: { target_user_id: userId, from: target.accountStatus, to: data.accountStatus, sessions_ended: Boolean(signOut) },
+      event_type: user.accountStatus === "ACTIVE" ? "ACCOUNT_RESTORED" : "ACCOUNT_STATUS_CHANGED", action,
+      metadata: { target_user_id: userId, from: formerStatus, to: user.accountStatus, sessions_ended: true },
     });
+    await notifyLifecycle(user.email, user.accountStatus);
   }
   return res.json({ user });
 });

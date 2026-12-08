@@ -10,6 +10,8 @@ const { requireAccount } = require("../lib/accountSession");
 const { freshnessHours } = require("../lib/scanCache");
 const { logEvent } = require("../lib/logger");
 
+const { requireSeoUser, cacheScope, workspaceAccess, workspaceAction, workspaceActionSelect, scanWrite, deny } = require("../lib/scanAuthorization");
+
 const router = express.Router();
 
 // <---- Cache Scope Helpers START ---->
@@ -32,22 +34,13 @@ async function resolveScope(req, res) {
     res.status(400).json({ error: "Invalid workspace ID" });
     return null;
   }
-  const membership = await prisma.workspaceMember.findUnique({
-    where: { workspaceId_userId: { workspaceId, userId } },
-    select: { role: true },
-  });
-  if (!membership) {
-    res.status(404).json({ error: "Workspace not found" });
+  const failure = await workspaceAccess(prisma, workspaceId, userId, "read");
+  if (failure) {
+    deny(res, failure);
     return null;
   }
   return { scopeKey: `w:${workspaceId}`, workspaceId };
 }
-
-// Records the person may change: their own personal ones, and those of any
-// workspace they belong to.
-const editableRecords = (userId) => ({
-  OR: [{ ownerUserId: userId }, { workspace: { members: { some: { userId } } } }],
-});
 
 // FRESH in the table only counts while the expiry time has not passed.
 function stateOf(record, now) {
@@ -58,7 +51,7 @@ function stateOf(record, now) {
 
 // <---- Cache Routes START ---->
 // GET /api/cache?workspaceId=3&state=fresh|stale|all&q=text&limit=25&cursor=12
-router.get("/cache", requireAccount, async (req, res) => {
+router.get("/cache", requireAccount, requireSeoUser, async (req, res) => {
   const scope = await resolveScope(req, res);
   if (!scope) return undefined;
 
@@ -75,6 +68,11 @@ router.get("/cache", requireAccount, async (req, res) => {
   const limit = Number.isInteger(requested) ? Math.min(Math.max(requested, 1), MAX_LIMIT) : DEFAULT_LIMIT;
   const cursor = typeof req.query.cursor === "string" ? Number(req.query.cursor) : null;
   if (cursor !== null && !isId(cursor)) return res.status(400).json({ error: "Invalid cursor" });
+  if (cursor && !await prisma.cacheRecord.findFirst({
+    where: { id: cursor, scopeKey: scope.scopeKey }, select: { id: true },
+  })) {
+    return res.status(404).json({ error: "Cache cursor not found" });
+  }
 
   const [rows, fresh, total] = await Promise.all([
     prisma.cacheRecord.findMany({
@@ -147,23 +145,33 @@ router.get("/cache", requireAccount, async (req, res) => {
 // POST /api/cache/stale  { "recordIds": [1, 2, 3] }
 // Marks fresh links stale. The next scan that includes them checks the page,
 // its structure and the AI evaluation again.
-router.post("/cache/stale", requireAccount, async (req, res) => {
+router.post("/cache/stale", requireAccount, requireSeoUser, async (req, res) => {
   const ids = req.body?.recordIds;
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_STALE_IDS || !ids.every(isId)) {
     return res.status(400).json({ error: `Send between 1 and ${MAX_STALE_IDS} link IDs` });
   }
 
-  const userId = res.locals.account.id;
-  const allowed = { id: { in: [...new Set(ids)] }, cacheStatus: "FRESH", ...editableRecords(userId) };
-  const targets = await prisma.cacheRecord.findMany({ where: allowed, select: { id: true, workspaceId: true } });
-  if (!targets.length) return res.status(404).json({ error: "No matching fresh links" });
+  const result = await scanWrite(req, res, async (tx, userId) => {
+    const allowed = { id: { in: [...new Set(ids)] }, cacheStatus: "FRESH", ...cacheScope(userId) };
+    const targets = await tx.cacheRecord.findMany({
+      where: allowed,
+      select: { id: true, workspaceId: true, workspace: workspaceActionSelect(userId) },
+    });
+    if (!targets.length) return { status: 404, error: "No matching fresh links" };
+    for (const target of targets) {
+      const failure = workspaceAction(target.workspace, target.workspace?.members[0]?.role, "refresh");
+      if (failure) return failure;
+    }
 
-  const { count } = await prisma.cacheRecord.updateMany({
-    where: { ...allowed, id: { in: targets.map((target) => target.id) } },
-    data: { cacheStatus: "STALE", staleReason: "MARKED_BY_USER", markedStaleById: userId, markedStaleAt: new Date() },
+    const { count } = await tx.cacheRecord.updateMany({
+      where: { id: { in: targets.map((target) => target.id) }, cacheStatus: "FRESH" },
+      data: { cacheStatus: "STALE", staleReason: "MARKED_BY_USER", markedStaleById: userId, markedStaleAt: new Date() },
+    });
+    return { count, workspaceIds: [...new Set(targets.map((target) => target.workspaceId))] };
   });
-
-  const workspaceIds = [...new Set(targets.map((target) => target.workspaceId))];
+  if (result.error) return deny(res, result);
+  const { count, workspaceIds } = result;
+  const userId = res.locals.account.id;
   logEvent("system_events", {
     event_type: "CACHE_MARKED_STALE",
     severity: "INFO",

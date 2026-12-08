@@ -41,7 +41,6 @@ function isPrivateAddress(address) {
 
 // Returns null when the URL may be fetched, otherwise the reason it may not.
 async function blockedReason(urlString) {
-  if (process.env.ALLOW_PRIVATE_URLS === "true") return null;
   let url;
   try {
     url = new URL(urlString);
@@ -49,6 +48,8 @@ async function blockedReason(urlString) {
     return "The address is not a valid URL";
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return "Only http and https addresses are checked";
+  if (url.username || url.password) return "URL credentials are not permitted";
+  if (["test", "development"].includes(process.env.NODE_ENV) && process.env.ALLOW_PRIVATE_URLS === "true") return null;
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (host === "localhost" || host.endsWith(".localhost")) return "The address points to this server";
   const addresses = net.isIP(host) ? [host] : (await dns.lookup(host, { all: true })).map((entry) => entry.address);

@@ -5,6 +5,8 @@ const prisma = require("../lib/prisma");
 const { requireAccount, requireInternalRole, requireSupport } = require("../lib/accountSession");
 const { logSecurity } = require("../lib/logger");
 
+const { lifecycleTransaction, currentActor } = require("../lib/accountLifecycle");
+
 const router = express.Router();
 
 function boundedText(value, max) {
@@ -35,19 +37,24 @@ router.post("/support/tickets", requireAccount, async (req, res) => {
   if (!ISSUE_TYPES.includes(issueType) || !SEVERITIES.includes(severity)) {
     return res.status(400).json({ error: "Choose a valid issue type and severity" });
   }
-  if (workspaceId !== null) {
-    const member = Number.isInteger(workspaceId) && workspaceId > 0 && workspaceId <= 2147483647
-      ? await prisma.workspaceMember.findUnique({
-        where: { workspaceId_userId: { workspaceId, userId: res.locals.account.id } },
-        select: { userId: true },
-      })
-      : null;
-    if (!member) return res.status(400).json({ error: "Choose one of your own workspaces, or none" });
-  }
-  const ticket = await prisma.supportTicket.create({
-    data: { requesterId: res.locals.account.id, subject, description, issueType, severity, workspaceId },
+  const result = await lifecycleTransaction(async (tx) => {
+    const actor = await currentActor(tx, req, res);
+    if (!actor) return { status: 401, error: "Sign-in required" };
+    if (workspaceId !== null) {
+      const member = Number.isInteger(workspaceId) && workspaceId > 0 && workspaceId <= 2147483647
+        ? await tx.workspaceMember.findUnique({
+          where: { workspaceId_userId: { workspaceId, userId: actor.id } },
+          select: { userId: true },
+        })
+        : null;
+      if (!member) return { status: 400, error: "Choose one of your own workspaces, or none" };
+    }
+    const ticket = await tx.supportTicket.create({
+      data: { requesterId: actor.id, subject, description, issueType, severity, workspaceId },
+    });
+    return { ticket };
   });
-  return res.status(201).json({ ticket });
+  return sendTicket(res, result, 201);
 });
 
 router.get("/support/tickets/:ticketId", requireAccount, async (req, res) => {
@@ -85,20 +92,30 @@ router.get("/support/tickets", requireAccount, (req, res) =>
 router.get("/support/queue", requireAccount, requireSupport, (req, res) =>
   listTickets(req, res, {}));
 
-async function updateUnresolvedTicket(id, data, res) {
-  try {
-    const ticket = await prisma.supportTicket.update({
-      where: { id, status: { not: "RESOLVED" } },
-      data,
-    });
-    return res.json({ ticket });
-  } catch (error) {
-    if (error.code !== "P2025") throw error;
-  }
+function sendTicket(res, result, successStatus = 200) {
+  if (result.error) return res.status(result.status).json({ error: result.error, code: result.code });
+  return res.status(successStatus).json({ ticket: result.ticket });
+}
 
-  const exists = await prisma.supportTicket.findUnique({ where: { id }, select: { id: true } });
-  if (!exists) return res.status(404).json({ error: "Ticket not found" });
-  return res.status(409).json({ error: "Ticket is already resolved" });
+function changeTicket(req, res, id, roles, update, receiving = false) {
+  return lifecycleTransaction(async (tx) => {
+    const actor = await currentActor(tx, req, res);
+    if (!actor) return { status: 401, error: "Sign-in required" };
+    if (!roles.includes(actor.internalRole)) return { status: 403, error: "Active support access required" };
+    const ticket = await tx.supportTicket.findUnique({ where: { id } });
+    if (!ticket || (receiving && actor.internalRole !== ticket.escalatedToRole)) {
+      return { status: 404, error: "Ticket not found" };
+    }
+    if (ticket.status === "RESOLVED") {
+      return { status: 409, code: "TICKET_RESOLVED", error: "Ticket is already resolved" };
+    }
+    if (!receiving && ticket.escalatedToRole) {
+      return { status: 409, code: "TICKET_ESCALATED", error: `Ticket was escalated to ${roleLabel(ticket.escalatedToRole)}` };
+    }
+    const data = await update(tx, actor);
+    if (data.error) return data;
+    return { ticket: await tx.supportTicket.update({ where: { id }, data }) };
+  });
 }
 
 router.patch("/support/queue/:ticketId/assignment", requireAccount, requireSupport, async (req, res) => {
@@ -107,24 +124,24 @@ router.patch("/support/queue/:ticketId/assignment", requireAccount, requireSuppo
   if (!id || !Number.isInteger(assigneeId) || assigneeId < 1 || assigneeId > 2147483647) {
     return res.status(400).json({ error: "Provide valid ticket and assignee IDs" });
   }
-  const assignee = await prisma.user.findFirst({
-    where: { id: assigneeId, internalRole: "SUPPORT", accountStatus: "ACTIVE" },
-    select: { id: true },
+  const result = await changeTicket(req, res, id, ["SUPPORT"], async (tx) => {
+    const assignee = await tx.user.findFirst({
+      where: { id: assigneeId, internalRole: "SUPPORT", accountStatus: "ACTIVE" },
+      select: { id: true },
+    });
+    if (!assignee) return { status: 404, error: "Active support assignee not found" };
+    return { assigneeId, status: "ASSIGNED" };
   });
-  if (!assignee) return res.status(404).json({ error: "Active support assignee not found" });
-  return updateUnresolvedTicket(id, { assigneeId, status: "ASSIGNED" }, res);
+  return sendTicket(res, result);
 });
 
 router.patch("/support/queue/:ticketId/resolution", requireAccount, requireSupport, async (req, res) => {
   const id = positiveId(req.params.ticketId);
   const resolution = boundedText(req.body?.resolution, 4000);
   if (!id || !resolution) return res.status(400).json({ error: "Provide a valid ticket ID and resolution" });
-  // An escalated ticket is closed by the role it was handed to (added 20261207).
-  const escalated = await prisma.supportTicket.findUnique({ where: { id }, select: { escalatedToRole: true } });
-  if (escalated?.escalatedToRole) {
-    return res.status(409).json({ error: `This ticket was escalated to ${roleLabel(escalated.escalatedToRole)}; they resolve it` });
-  }
-  return updateUnresolvedTicket(id, { resolution, status: "RESOLVED", resolvedAt: new Date() }, res);
+  const result = await changeTicket(req, res, id, ["SUPPORT"], () =>
+    ({ resolution, status: "RESOLVED", resolvedAt: new Date() }));
+  return sendTicket(res, result);
 });
 // <---- Internal Support Queue END ---->
 
@@ -145,21 +162,15 @@ router.patch("/support/queue/:ticketId/escalation", requireAccount, requireSuppo
   if (!id || !escalationRoles.includes(toRole) || !note) {
     return res.status(400).json({ error: "Choose System Administrators or Platform Operators and describe the evidence (up to 2000 characters)" });
   }
-  const current = await prisma.supportTicket.findUnique({ where: { id }, select: { escalatedToRole: true, status: true } });
-  if (!current) return res.status(404).json({ error: "Ticket not found" });
-  if (current.status === "RESOLVED") return res.status(409).json({ error: "Ticket is already resolved" });
-  if (current.escalatedToRole) return res.status(409).json({ error: `Already escalated to ${roleLabel(current.escalatedToRole)}` });
-
-  const ticket = await prisma.supportTicket.update({
-    where: { id },
-    data: { escalatedToRole: toRole, escalationNote: note, escalatedById: res.locals.account.id, escalatedAt: new Date() },
-  });
+  const result = await changeTicket(req, res, id, ["SUPPORT"], (_tx, actor) =>
+    ({ escalatedToRole: toRole, escalationNote: note, escalatedById: actor.id, escalatedAt: new Date() }));
+  if (result.error) return sendTicket(res, result);
   logSecurity(req, res, {
     event_type: "TICKET_ESCALATED",
     action: "ESCALATE_TICKET",
     metadata: { ticket_id: id, to_role: toRole },
   });
-  return res.json({ ticket });
+  return sendTicket(res, result);
 });
 
 // The receiving role's queue: tickets escalated to the caller's own role only.
@@ -170,13 +181,12 @@ router.patch("/support/escalations/:ticketId/resolution", requireAccount, requir
   const id = positiveId(req.params.ticketId);
   const resolution = boundedText(req.body?.resolution, 4000);
   if (!id || !resolution) return res.status(400).json({ error: "Provide a valid ticket ID and resolution" });
-  const target = await prisma.supportTicket.findFirst({
-    where: { id, escalatedToRole: res.locals.account.internalRole },
-    select: { id: true },
-  });
-  if (!target) return res.status(404).json({ error: "Escalated ticket not found" });
-  logSecurity(req, res, { event_type: "ESCALATION_RESOLVED", action: "RESOLVE_ESCALATION", metadata: { ticket_id: id } });
-  return updateUnresolvedTicket(id, { resolution, status: "RESOLVED", resolvedAt: new Date() }, res);
+  const result = await changeTicket(req, res, id, escalationRoles, () =>
+    ({ resolution, status: "RESOLVED", resolvedAt: new Date() }), true);
+  if (!result.error) {
+    logSecurity(req, res, { event_type: "ESCALATION_RESOLVED", action: "RESOLVE_ESCALATION", metadata: { ticket_id: id } });
+  }
+  return sendTicket(res, result);
 });
 // <---- Ticket Escalation END ---->
 

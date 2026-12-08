@@ -19,7 +19,7 @@ function normalizeUrl(raw) {
     }
     u.hash = "";
     let normalized = u.toString(); // host is already lowercased by URL
-    if (normalized.endsWith("/") && !u.search) normalized = normalized.slice(0, -1);
+    if (u.pathname === "/" && normalized.endsWith("/") && !u.search) normalized = normalized.slice(0, -1);
     return { normalized };
   } catch {
     return { reason: "Not a valid URL" };

@@ -4,7 +4,7 @@ const COLUMNS = [
   { header: "Row", key: "rowNumber", width: 7 },
   { header: "Original URL", key: "originalUrl", width: 48 },
   { header: "Normalized URL", key: "normalizedUrl", width: 48 },
-  { header: "Status", key: "status", width: 20 },
+  { header: "Effective Status", key: "status", width: 20 },
   { header: "Invalid Reason", key: "invalidReason", width: 30 },
   { header: "Duplicate Of Row", key: "duplicateOfRow", width: 16 },
   { header: "HTTP Status", key: "httpStatus", width: 12 },
@@ -32,12 +32,17 @@ const COLUMNS = [
   { header: "AI Spam Signals", key: "ai.spamSignals", width: 16 },
   { header: "Content Fingerprint", key: "contentFingerprint", width: 30 },
   { header: "Text Excerpt", key: "textExcerpt", width: 60 },
+  { header: "Original Status", key: "originalStatus", width: 20 },
+  { header: "Review ID", key: "latestReview.id", width: 12 },
+  { header: "Review Decision", key: "latestReview.decision", width: 18 },
+  { header: "Reviewer ID", key: "latestReview.reviewerId", width: 14 },
+  { header: "Reviewed At (UTC)", key: "latestReview.createdAt", width: 25 },
 ];
 
 function cellValue(row, key) {
   if (key === "findingsText") return (row.findings || []).join("; ");
   if (key.startsWith("ai.")) return row.ai?.[key.slice(3)] ?? "";
-  const v = row[key];
+  const v = key.startsWith("latestReview.") ? row.latestReview?.[key.slice(13)] : row[key];
   if (v === null || v === undefined) return "";
   if (v instanceof Date) return v.toISOString();
   return v;
@@ -64,6 +69,7 @@ function summaryPairs({ job, rows, summary, filters }) {
   const filterText = [
     filters.status.length ? `Status: ${filters.status.join(", ")}` : null,
     filters.finding.length ? `Finding: ${filters.finding.join(", ")}` : null,
+    filters.ai?.length ? `AI: ${filters.ai.join(", ")}` : null,
     filters.q ? `Search: "${filters.q}"` : null,
   ].filter(Boolean).join("; ") || "None (all rows)";
 
@@ -85,9 +91,11 @@ function summaryPairs({ job, rows, summary, filters }) {
     ["URLs scanned", summary.scannedCount],
     ["Pages analyzed", summary.analyzedCount],
     [],
-    ["Status breakdown (whole job)"],
+    ["Effective status breakdown (whole job)"],
   ];
   Object.keys(summary.byStatus).sort().forEach((k) => pairs.push([k, summary.byStatus[k]]));
+  pairs.push([], ["Original status breakdown (whole job)"]);
+  Object.keys(summary.byOriginalStatus).sort().forEach((k) => pairs.push([k, summary.byOriginalStatus[k]]));
   pairs.push([], ["Page analysis findings (whole job)"]);
   const findingKeys = Object.keys(summary.findings || {}).sort();
   if (findingKeys.length === 0) pairs.push(["None"]);
