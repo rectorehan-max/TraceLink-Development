@@ -1,0 +1,71 @@
+Test 12/8/26 Conducted by Kurt Biñas 
+
+Initial Checks:
+- When creating an account, email should be existing
+- Should add a 2FA or MFA security feature for Security Reasons
+- Workspace Details are not aligned
+- SEO specialist should not have the same capabilities as a workspace owner has, in the current system, even an SEO specialist can change roles, remove members from the workspace and they also have the capability to delete the workspace
+- Input fields on the Support Tickets are not aligned
+- Workspace Owner should not have the ability to scan as mentioned in the UCD, he is defined as a Project Manager, not a SEO specialist anymore. The actor should only see the scan
+- Clarify the Assigned to Me feature for Workspace Owner
+- Analytics for the Workspace Owner should be related to Project Manager Dashboard/Analytics
+- Regarding the Users and Access Tab for System Admins, there is a counter for deleted accounts but there is no option to actually delete the accounts
+- Analytics of the System Admins should be the numerical summaries of its tabs in the Interface
+- Percentages in the System Health Tab could be added/presented
+- Interface of the Support Staff is a little lacking, maybe some features from the system admin could be applied to the support staff as well
+- There should be a way for the Support Staff to atleast fix the non-escalated ticked
+- Analytics on the Support Staff should be somewhat refined
+- Escalated tickets tab on the Platform Operator should be changed to the same ticketing features of the external users
+- There should be a AI usage tracker for every actor for different purposes based on the capabilities of each actors
+- Interface of the Platform Operators are a bit incomplete
+
+Comparing Current System to UCFD (reference Amiel's uploaded Final Paper yesterday)
+
+UC-01 Manage Account
+Actor:
+- No password reset as of now
+
+System:
+- Since there is no password reset as of now, system cannot complete that task
+
+UC-02 Manage Batch URLs
+Actor:
+- Achieved and Done
+
+System:
+- Achieved and Done
+
+UC-03 Monitor Scan Jobs
+Actor:
+- Achieved and Done
+
+System:
+- Achieved and Done
+
+UC-04 Inspect Scan Jobs
+Actor:
+- "Requests a refresh/retry for stale, failed, or unsuitable cached data where authorized." is mentioned but there is no option to do so.
+
+System:
+- "Checks an authorized refresh/retry request for eligibility and queue/worker availability" is mentioned but since there is no option to not only check the scan jobs but also no option to request a refresh/retry
+
+UC-05 Review Scan Results and Reports
+Actor:
+- Achieved and Done
+
+System:
+- Achieved and Done
+
+UC-06 Manage Workspace
+Actor:
+- Achieved and Done (with some revisions)
+
+System:
+- Achieved and Done
+
+UC-07 Monitor and Manage System Operations
+Actor:
+- Achieved and Done
+
+System:
+- Achieved and Done
