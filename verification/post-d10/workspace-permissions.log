@@ -1,0 +1,16 @@
+MongoDB logging is off (MONGODB_URI is not set).
+▶ D-07 direct API permissions against disposable PostgreSQL
+  ✔ defaults, strict partial settings, role and workspace isolation (286.5542ms)
+  ✔ scan actions, exports and archived reads (601.2243ms)
+  ✔ assignment remains open while paused, and resumes with the exact review (249.926ms)
+  ✔ concurrent review and policy change preserve the admitted state (134.7553ms)
+  ✔ concurrent assignment and initial scan admission use the same policy ordering (108.4481ms)
+✔ D-07 direct API permissions against disposable PostgreSQL (2462.9421ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2825.397

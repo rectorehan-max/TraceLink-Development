@@ -2,7 +2,7 @@ const { currentActor, lifecycleTransaction } = require("./accountLifecycle");
 
 const signInRequired = { status: 401, error: "Sign-in required" };
 const seoRequired = { status: 403, error: "SEO user access required" };
-const archivedWorkspace = { status: 409, error: "This workspace is archived and read-only. Restore it first." };
+const archivedWorkspace = { status: 409, code: "WORKSPACE_ARCHIVED", error: "This workspace is archived and read-only. Restore it first." };
 const workspaceRoles = ["OWNER", "ADMIN", "MEMBER"];
 const assignmentManagers = ["OWNER", "ADMIN"];
 
@@ -14,16 +14,20 @@ const permissionFields = {
 };
 const memberPermissionSelect = Object.fromEntries(Object.values(permissionFields).map((field) => [field, true]));
 
-function memberPermissionDenied(workspace, role, action) {
+function workspaceRoleDenied(workspace, role, action) {
   if (!workspace) return;
   if (!workspaceRoles.includes(role)) return notFound("Workspace");
+  if (role === "OWNER" && action !== "export") {
+    return { status: 403, code: "WORKSPACE_OWNER_DELEGATION_REQUIRED",
+      error: "Delegate this action to an eligible workspace admin or member." };
+  }
   if (role !== "MEMBER" || workspace[permissionFields[action]]) return;
   return { status: 403, code: "WORKSPACE_PERMISSION_DISABLED", permission: permissionFields[action],
     error: "The workspace owner has disabled this action for members." };
 }
 
 function workspaceAction(workspace, role, action) {
-  return writableWorkspace(workspace) ?? memberPermissionDenied(workspace, role, action);
+  return writableWorkspace(workspace) ?? workspaceRoleDenied(workspace, role, action);
 }
 
 function workspaceActionSelect(userId) {
@@ -86,7 +90,7 @@ async function workspaceAccess(db, workspaceId, userId, action) {
   });
   if (!membership || !workspaceRoles.includes(membership.role)) return notFound("Workspace");
   if (!roles[action].includes(membership.role)) {
-    return { status: 403, error: "Only workspace owners and admins can manage review assignments" };
+    return { status: 403, code: "REVIEW_ASSIGNMENT_MANAGER_REQUIRED", error: "Only workspace owners and admins can manage review assignments" };
   }
   if (action === "submit") return workspaceAction(membership.workspace, membership.role, action);
   if (action === "assign") return writableWorkspace(membership.workspace);
@@ -108,5 +112,5 @@ function scanWrite(req, res, operation, options) {
 module.exports = {
   requireSeoUser, batchScope, accessibleJobWhere, cacheScope, workspaceAccess, writableWorkspace,
   scanWrite, deny, notFound, workspaceMembership, memberPermissionSelect,
-  workspaceAction, workspaceActionSelect, memberPermissionDenied,
+  workspaceAction, workspaceActionSelect, workspaceRoleDenied,
 };

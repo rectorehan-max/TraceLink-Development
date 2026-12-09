@@ -138,6 +138,54 @@ test("D-08 backend with disposable PostgreSQL", async (t) => {
     await expect(200, "PATCH", target, toAdmin ? admin : operator, resolution);
     await expect(409, "PATCH", target, toAdmin ? admin : operator, resolution);
   });
+  await t.test("Operator can report own incident and hand an assigned incident to Admin", async () => {
+    const resolution = { resolution: "Fixed service incident" };
+    const handoff = { toRole: "ADMIN", note: "Requires system administrator authority" };
+    const submit = (actor) => expect(201, "POST", "/support/tickets", actor, {
+      subject: "Service incident", description: "Fixture evidence", issueType: "SCAN_PROBLEM",
+    });
+    const { ticket: own } = await submit(operator);
+    const { ticket } = await submit(member);
+    const receive = "/support/escalations/" + ticket.id;
+    const queue = "/support/queue/" + ticket.id;
+    await expect(403, "GET", "/support/queue", operator);
+    await expect(200, "GET", "/support/tickets/" + own.id, operator);
+    await expect(404, "GET", "/support/tickets/" + ticket.id, operator);
+    await expect(404, "PATCH", receive + "/escalation", operator, handoff);
+    await expect(200, "PATCH", "/support/queue/" + own.id + "/escalation", support,
+      { toRole: "OPERATOR", note: "Own ticket" });
+    await expect(403, "PATCH", "/support/escalations/" + own.id + "/escalation", operator, handoff);
+
+    await expect(200, "PATCH", queue + "/escalation", support, { toRole: "OPERATOR", note: "First hop" });
+    await expect(400, "PATCH", receive + "/escalation", operator, { toRole: "ADMIN", note: " " });
+    await expect(400, "PATCH", receive + "/escalation", operator, { toRole: "OPERATOR", note: "Loop" });
+    await expect(403, "PATCH", receive + "/escalation", admin, handoff);
+    const attempts = await Promise.all([1, 2].map(() => call("PATCH", receive + "/escalation", operator, handoff)));
+    assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 404]);
+    const handed = attempts.find(({ status }) => status === 200).body.ticket;
+    assert.equal(handed.escalationNote, "First hop");
+    assert.equal(handed.escalatedById, support.id);
+    assert.equal(handed.operatorHandoffById, operator.id);
+    assert.equal(handed.operatorHandoffNote, handoff.note);
+    const queueIds = async (actor) => (await expect(200, "GET", "/support/escalations", actor)).tickets.map(({ id }) => id);
+    assert.ok((await queueIds(admin)).includes(ticket.id));
+    assert.ok(!(await queueIds(operator)).includes(ticket.id));
+    await expect(409, "PATCH", queue + "/resolution", support, resolution);
+    await expect(404, "PATCH", receive + "/resolution", operator, resolution);
+    await expect(200, "PATCH", receive + "/resolution", admin, resolution);
+
+    const { ticket: contested } = await submit(member);
+    await expect(200, "PATCH", "/support/queue/" + contested.id + "/escalation", support,
+      { toRole: "OPERATOR", note: "Racing handoff and resolution" });
+    const contest = "/support/escalations/" + contested.id;
+    const race = await Promise.all([
+      call("PATCH", contest + "/escalation", operator, handoff),
+      call("PATCH", contest + "/resolution", operator, resolution),
+    ]);
+    assert.equal(race.filter(({ status }) => status === 200).length, 1);
+    assert.equal(race[1].status === 200 ? race[0].status : race[1].status, race[1].status === 200 ? 409 : 404);
+  });
+
 });
 
 test("URL security retains protocol checks when development opts into private URLs", async () => {

@@ -102,6 +102,7 @@ function changeTicket(req, res, id, roles, update, receiving = false) {
     const actor = await currentActor(tx, req, res);
     if (!actor) return { status: 401, error: "Sign-in required" };
     if (!roles.includes(actor.internalRole)) return { status: 403, error: "Active support access required" };
+    await tx.$queryRaw`SELECT support_ticket_id FROM support_ticket WHERE support_ticket_id = ${id} FOR UPDATE`;
     const ticket = await tx.supportTicket.findUnique({ where: { id } });
     if (!ticket || (receiving && actor.internalRole !== ticket.escalatedToRole)) {
       return { status: 404, error: "Ticket not found" };
@@ -112,7 +113,7 @@ function changeTicket(req, res, id, roles, update, receiving = false) {
     if (!receiving && ticket.escalatedToRole) {
       return { status: 409, code: "TICKET_ESCALATED", error: `Ticket was escalated to ${roleLabel(ticket.escalatedToRole)}` };
     }
-    const data = await update(tx, actor);
+    const data = await update(tx, actor, ticket);
     if (data.error) return data;
     return { ticket: await tx.supportTicket.update({ where: { id }, data }) };
   });
@@ -176,6 +177,29 @@ router.patch("/support/queue/:ticketId/escalation", requireAccount, requireSuppo
 // The receiving role's queue: tickets escalated to the caller's own role only.
 router.get("/support/escalations", requireAccount, requireInternalRole(...escalationRoles), (req, res) =>
   listTickets(req, res, { escalatedToRole: res.locals.account.internalRole }));
+
+router.patch("/support/escalations/:ticketId/escalation", requireAccount, requireInternalRole("OPERATOR"), async (req, res) => {
+  const id = positiveId(req.params.ticketId);
+  const note = boundedText(req.body?.note, 2000);
+  if (!id || !note || req.body?.toRole !== "ADMIN") {
+    return res.status(400).json({ code: "INVALID_OPERATOR_HANDOFF",
+      error: "Choose System Administrators and provide a handoff note of up to 2000 characters." });
+  }
+  const result = await changeTicket(req, res, id, ["OPERATOR"], (_tx, actor, ticket) => {
+    if (ticket.requesterId === actor.id) {
+      return { status: 403, code: "TICKET_SELF_ESCALATION_FORBIDDEN", error: "Another operator must handle your ticket." };
+    }
+    return { escalatedToRole: "ADMIN", operatorHandoffNote: note, operatorHandoffById: actor.id,
+      operatorHandoffAt: new Date() };
+  }, true);
+  if (!result.error) {
+    logSecurity(req, res, {
+      event_type: "TICKET_ESCALATED", action: "OPERATOR_HANDOFF",
+      metadata: { ticket_id: id, from_role: "OPERATOR", to_role: "ADMIN" },
+    });
+  }
+  return sendTicket(res, result);
+});
 
 router.patch("/support/escalations/:ticketId/resolution", requireAccount, requireInternalRole(...escalationRoles), async (req, res) => {
   const id = positiveId(req.params.ticketId);

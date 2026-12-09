@@ -76,7 +76,7 @@ test("account lifecycle against disposable PostgreSQL", async (t) => {
   await expect(401, "POST", archive, user, { password: "not the account password" });
   const { workspace } = await expect(201, "POST", "/workspaces", user, { name: "Team" });
   const workspacePath = `/workspaces/${workspace.id}`;
-  await expect(201, "POST", workspacePath + "/members", user, { userId: member.id });
+  await prisma.workspaceMember.create({ data: { workspaceId: workspace.id, userId: member.id, role: "MEMBER" } });
   assert.equal((await expect(409, "POST", archive, user, { password })).code, "TRANSFER_OWNERSHIP_REQUIRED");
   await expect(400, "POST", workspacePath + "/transfer", user, { userId: member.id });
   await expect(200, "POST", workspacePath + "/transfer", user, { userId: member.id, password });
@@ -161,7 +161,7 @@ test("account lifecycle against disposable PostgreSQL", async (t) => {
   const successor = await register();
   const { workspace: raceWorkspace } = await expect(201, "POST", "/workspaces", owner, { name: "Transfer race" });
   const racePath = `/workspaces/${raceWorkspace.id}`;
-  await expect(201, "POST", racePath + "/members", owner, { userId: successor.id });
+  await prisma.workspaceMember.create({ data: { workspaceId: raceWorkspace.id, userId: successor.id, role: "MEMBER" } });
   const [transfer, candidateArchive] = await Promise.all([
     call("POST", racePath + "/transfer", owner, { userId: successor.id, password }),
     call("POST", archive, successor, { password }),

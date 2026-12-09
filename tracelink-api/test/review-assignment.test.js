@@ -64,7 +64,7 @@ test("D-06 direct API lifecycle against disposable PostgreSQL", async (t) => {
   const platform = await account("ADMIN");
   const { workspace } = await expect(201, "POST", "/workspaces", owner, { name: "Review fixtures" });
   const ws = `/workspaces/${workspace.id}`;
-  const add = (actor, role = "MEMBER") => expect(201, "POST", ws + "/members", owner, { userId: actor.id, role });
+  const add = (actor, role = "MEMBER") => prisma.workspaceMember.create({ data: { workspaceId: workspace.id, userId: actor.id, role } });
   await add(manager, "ADMIN");
   await add(assignee);
   const batch = await prisma.urlBatch.create({ data: {
@@ -72,20 +72,20 @@ test("D-06 direct API lifecycle against disposable PostgreSQL", async (t) => {
     sourceFilename: "fixture.csv", sourceFileType: "csv",
   } });
 
-  async function fixture(previous) {
+  async function fixture(previous, scopeBatch = batch) {
     const url = previous ? { id: previous.urlId } : await prisma.url.create({ data: {
-      urlBatchId: batch.id, sourceRowNumber: 1, originalUrl: "https://fixture.example.test",
+      urlBatchId: scopeBatch.id, sourceRowNumber: 1, originalUrl: "https://fixture.example.test",
       normalizedUrl: "https://fixture.example.test", inputStatus: "VALID",
     } });
     const job = await prisma.scanJob.create({ data: {
-      urlBatchId: batch.id, initiatedByUserId: owner.id, totalUrls: 1, scanStatus: "COMPLETED",
+      urlBatchId: scopeBatch.id, initiatedByUserId: owner.id, totalUrls: 1, scanStatus: "COMPLETED",
       ...(previous && { retryOfJobId: previous.scanJobId, revalidationDepth: 1 }),
     } });
     const result = await prisma.scanResult.create({ data: {
       scanJobId: job.id, urlId: url.id, checkedAt: new Date(), technicalStatus: "OPERATIONAL",
     } });
     const endpoint = `/results/${result.id}`;
-    return { ...result, endpoint, assignment: ws + endpoint + "/assignment", reviews: endpoint + "/reviews" };
+    return { ...result, endpoint, assignment: "/workspaces/" + scopeBatch.workspaceId + endpoint + "/assignment", reviews: endpoint + "/reviews" };
   }
 
   const confirm = { decision: "CONFIRMED", reason: "Observed fixture" };
@@ -221,4 +221,39 @@ test("D-06 direct API lifecycle against disposable PostgreSQL", async (t) => {
     if (review.status === 401) assert.equal(closed.cancellationReason, "ASSIGNEE_INELIGIBLE");
     await expect(401, "GET", "/review-assignments", manager);
   });
+  await t.test("ownership transfer and competing assignment preserve workspace scope and history", async () => {
+    const successor = await account();
+    await add(successor, "ADMIN");
+    const row = await fixture();
+    const second = await fixture();
+    const first = await assign(row, successor);
+    const competing = await Promise.all([
+      call("POST", ws + "/transfer", owner, { userId: successor.id, password }),
+      call("PUT", second.assignment, successor, { assigneeId: successor.id }),
+    ]);
+    assert.equal(competing[0].status, 200);
+    assert.ok([200, 403].includes(competing[1].status));
+    const historyAfter = await history(row, successor);
+    assert.equal(historyAfter[0].id, first.id);
+    assert.equal(historyAfter[0].status, "CANCELLED");
+    assert.equal(historyAfter[0].cancellationReason, "ASSIGNEE_BECAME_OWNER");
+    assert.equal(historyAfter[0].resolvedById, owner.id);
+    assert.equal(await prisma.reviewAssignment.count({ where: { assigneeId: successor.id, status: "OPEN" } }), 0);
+    assert.equal((await expect(403, "PUT", row.assignment, successor, { assigneeId: successor.id })).code,
+      "WORKSPACE_OWNER_DELEGATION_REQUIRED");
+    const another = (await expect(201, "POST", "/workspaces", outsider, { name: "Other scope" })).workspace;
+    await prisma.workspaceMember.create({ data: { workspaceId: another.id, userId: successor.id, role: "ADMIN" } });
+    const otherBatch = await prisma.urlBatch.create({ data: {
+      workspaceId: another.id, uploadedByUserId: successor.id, batchName: "Other scope",
+      sourceFilename: "fixture.csv", sourceFileType: "csv",
+    } });
+    const other = await fixture(undefined, otherBatch);
+    const allowed = await assign(other, successor, successor);
+    const open = await expect(200, "GET", "/review-assignments?status=OPEN", successor);
+    assert.deepEqual(open.assignments.map(({ id }) => id), [allowed.id]);
+    const { workspaces } = await expect(200, "GET", "/workspaces", successor);
+    assert.equal(workspaces.find(({ id }) => id === workspace.id).capabilities.review, false);
+    assert.equal(workspaces.find(({ id }) => id === another.id).capabilities.receiveReviewAssignments, true);
+  });
+
 });

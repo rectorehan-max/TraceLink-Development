@@ -1,0 +1,1 @@
+ALTER TYPE "ReviewAssignmentCancellation" ADD VALUE 'ASSIGNEE_BECAME_OWNER';

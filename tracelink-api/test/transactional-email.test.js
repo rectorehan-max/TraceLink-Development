@@ -65,9 +65,9 @@ test(live ? "two live transactional messages accepted by Resend" : "simulated Re
   });
   await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}/api`;
-  async function call(path, body, status, session) {
+  async function call(path, body, status, session, method = body === undefined ? "GET" : "POST") {
     const response = await fetch(base + path, {
-      method: body === undefined ? "GET" : "POST",
+      method,
       headers: { "Content-Type": "application/json", ...(session && { Authorization: `Bearer ${session}` }) },
       body: JSON.stringify(body),
     });
@@ -93,7 +93,8 @@ test(live ? "two live transactional messages accepted by Resend" : "simulated Re
   for (const result of results) assert.deepEqual(result, unknown);
   const invitation = await call(invitePath, { email: target }, 201, ownerSession);
   assert.equal(invitation.emailed, true, `Invitation provider status: ${deliveries.at(-1)?.status || "network failure"}`);
-  await call(invitePath, { inviteeId: account.id }, 409, ownerSession);
+  await call(invitePath, { inviteeId: account.id }, 400, ownerSession);
+  await call(invitePath, { email: target }, 409, ownerSession);
   for (let i = 0; deliveries.length < 2 && i < 100; i++) await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(deliveries.length, 2);
   assert.ok(deliveries.every(({ status, acceptedId }) => status === 200 && acceptedId),
@@ -118,8 +119,12 @@ test(live ? "two live transactional messages accepted by Resend" : "simulated Re
   const renewed = (await call("/auth/login", { email: target, password: newPassword }, 200)).token;
   const acceptPath = "/workspace-invitations/accept";
   await call(acceptPath, { token: invitation.token }, 404, ownerSession);
-  await call(acceptPath, { token: invitation.token }, 201, renewed);
-  await call(acceptPath, { token: invitation.token }, 404, renewed);
+  const accepts = await Promise.all([1, 2].map(() => fetch(base + acceptPath, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${renewed}` },
+    body: JSON.stringify({ token: invitation.token }),
+  })));
+  assert.deepEqual(accepts.map(({ status }) => status).sort(), [201, 404]);
   const storedInvite = await prisma.workspaceInvite.findUniqueOrThrow({ where: { tokenHash: hashToken(invitation.token) } });
   assert.equal(storedInvite.inviteeId, account.id);
   assert.ok(storedInvite.expiresAt - Date.now() > 23 * 60 * 60_000);
@@ -128,11 +133,31 @@ test(live ? "two live transactional messages accepted by Resend" : "simulated Re
   const { workspace: second } = await call("/workspaces", { name: "Provider error test" }, 201, ownerSession);
   const failed = await call(`/workspaces/${second.id}/invitations`, { email: target }, 201, ownerSession);
   assert.equal(failed.emailed, false);
+  const failedStored = await prisma.workspaceInvite.findUniqueOrThrow({ where: { tokenHash: hashToken(failed.token) } });
+  assert.equal(failedStored.inviteeEmail, target);
+  const oldExpiry = failedStored.expiresAt;
+  await prisma.workspaceInvite.update({ where: { id: failedStored.id }, data: { expiresAt: new Date(0) } });
+  const expired = await call(acceptPath, { token: failed.token }, 404, renewed);
+  await prisma.workspaceInvite.update({ where: { id: failedStored.id }, data: { expiresAt: oldExpiry } });
+  await prisma.user.update({ where: { id: account.id }, data: { email: "different-" + target } });
+  const wrongEmail = await call(acceptPath, { token: failed.token }, 404, renewed);
+  assert.deepEqual(wrongEmail, expired);
+  await prisma.user.update({ where: { id: account.id }, data: { email: target } });
   await call(acceptPath, { token: failed.token }, 201, renewed);
   assert.equal(await sendMail({ to: "invalid,<test@example.test>", subject: "Test", text: "Test", kind: "PASSWORD_RESET" }), false);
   assert.equal(await sendMail({ to: target, subject: "Test", text: "Test", kind: "UNRECOGNIZED_TEST_KIND" }), false);
-  assert.equal(deliveries.length, 3);
-  for (let i = 0; i < 27; i++) await call(acceptPath, { token: invitation.token }, 404, renewed);
+  const { workspace: third } = await call("/workspaces", { name: "Revocation test" }, 201, ownerSession);
+  const thirdPath = `/workspaces/${third.id}`;
+  const revoked = await call(thirdPath + "/invitations", { email: target }, 201, ownerSession);
+  await call(thirdPath + "/invitations/" + revoked.invitation.id, undefined, 204, ownerSession, "DELETE");
+  assert.deepEqual(await call(acceptPath, { token: revoked.token }, 404, renewed), expired);
+  const pending = await call(thirdPath + "/invitations", { email: target }, 201, ownerSession);
+  await call(thirdPath + "/archive", {}, 200, ownerSession);
+  await call(thirdPath + "/invitations", { email: target }, 409, ownerSession);
+  assert.deepEqual(await call(acceptPath, { token: pending.token }, 404, renewed), expired);
+  assert.equal(await prisma.workspaceMember.count({ where: { workspaceId: third.id, userId: account.id } }), 0);
+  assert.equal(deliveries.length, 5);
+  for (let i = 0; i < 23; i++) await call(acceptPath, { token: invitation.token }, 404, renewed);
   await call(acceptPath, { token: invitation.token }, 429, renewed);
 
   simulateTimeout = true;

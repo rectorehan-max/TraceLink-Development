@@ -1,0 +1,21 @@
+(node:620) Warning: Accessing non-existent property 'connection' of module exports inside circular dependency
+(Use `node --trace-warnings ...` to show where the warning was created)
+MongoDB logging is off (MONGODB_URI is not set).
+▶ D-03 Scan Authorization against disposable PostgreSQL
+  ✔ platform roles and identifier disclosure (567.3648ms)
+  ✔ personal and workspace scope, exports and member defaults (657.4313ms)
+  ✔ retry idempotency and queue failure contract (139.0269ms)
+  ✔ archive and restore preserve scoped historical reads (446.2927ms)
+  ✔ legacy in-flight result can finish without changing archived cache (112.5ms)
+  ✔ concurrent removal wins before job creation (77.4596ms)
+  ✔ committed submission survives later removal and queues once (63.5751ms)
+  ✔ owner actions are limited by the current workspace membership (228.9227ms)
+✔ D-03 Scan Authorization against disposable PostgreSQL (3415.5973ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3682.7702

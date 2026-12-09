@@ -64,7 +64,7 @@ test("D-07 direct API permissions against disposable PostgreSQL", async (t) => {
   const platform = await account("ADMIN");
   const { workspace } = await expect(201, "POST", "/workspaces", owner, { name: "Review fixtures" });
   const ws = `/workspaces/${workspace.id}`;
-  const add = (actor, role = "MEMBER") => expect(201, "POST", ws + "/members", owner, { userId: actor.id, role });
+  const add = (actor, role = "MEMBER") => prisma.workspaceMember.create({ data: { workspaceId: workspace.id, userId: actor.id, role } });
   await add(manager, "ADMIN");
   await add(assignee);
   const batch = await prisma.urlBatch.create({ data: {
@@ -117,7 +117,7 @@ test("D-07 direct API permissions against disposable PostgreSQL", async (t) => {
     assert.equal((await list(manager)).capabilities.review, true);
     assert.equal((await list(manager)).capabilities.editPermissions, false);
     const second = (await expect(201, "POST", "/workspaces", assignee, { name: "Independent scope" })).workspace;
-    assert.equal(second.capabilities.review, true);
+    assert.equal(second.capabilities.review, false);
     assert.ok(Object.values(second.memberPermissions).every(Boolean));
     async function upload(workspaceId) {
       const form = new FormData();
@@ -130,7 +130,8 @@ test("D-07 direct API permissions against disposable PostgreSQL", async (t) => {
     const rejected = await upload(workspace.id);
     assert.equal(rejected.status, 403);
     assert.equal((await rejected.json()).code, "WORKSPACE_PERMISSION_DISABLED");
-    for (const id of [undefined, second.id]) {
+    assert.equal((await upload(second.id)).status, 403);
+    for (const id of [undefined]) {
       const allowed = await upload(id);
       const payload = await allowed.json();
       assert.equal(allowed.status, 201, JSON.stringify(payload));

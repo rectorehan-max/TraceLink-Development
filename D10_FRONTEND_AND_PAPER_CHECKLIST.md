@@ -1,5 +1,7 @@
 # D-10 frontend API and paper handoff
 
+For Test #5 role, invitation and support changes, see the [post-D10 checklist](POST_D10_FRONTEND_AND_PAPER_CHECKLIST.md).
+
 ## Kristoff · SEO Analytics
 
 Continue calling `GET /api/jobs?page=1&pageSize=100` without a status filter. Keep its first-page job list, total and ordering for existing charts. Filter that page for COMPLETED, then take the first 15 IDs in response order. If there are zero IDs, display an empty sample and skip the second request. For a nonempty sample, call `GET /api/jobs/analytics?jobIds=14,12,11` with the same authenticated request helper. The second request uses a single scoped read snapshot. The list and summary requests have separate snapshots.

@@ -91,7 +91,7 @@ test("D-03 Scan Authorization against disposable PostgreSQL", async (t) => {
   const { workspace } = await expect(201, "POST", "/workspaces", owner, { name: "Authorization fixtures" });
   const ws = `/workspaces/${workspace.id}`;
   const cache = `/cache?workspaceId=${workspace.id}`;
-  const addMember = (actor, role) => expect(201, "POST", ws + "/members", owner, { userId: actor.id, role });
+  const addMember = (actor, role) => prisma.workspaceMember.create({ data: { workspaceId: workspace.id, userId: actor.id, role } });
   await addMember(manager, "ADMIN");
   await addMember(member, "MEMBER");
   for (const staff of [admin, operator, support]) await addMember(staff, "ADMIN");
@@ -101,7 +101,7 @@ test("D-03 Scan Authorization against disposable PostgreSQL", async (t) => {
   const personalScan = `/batches/${personal.batchId}/scan`;
   const teamScan = `/batches/${team.batchId}/scan`;
   const personalJob = await expect(202, "POST", personalScan, member);
-  const teamJob = await expect(202, "POST", teamScan, owner);
+  const teamJob = await expect(202, "POST", teamScan, manager);
   const job = `/jobs/${teamJob.jobId}`;
   const personalJobPath = `/jobs/${personalJob.jobId}`;
   const candidate = await prisma.url.findFirstOrThrow({ where: { urlBatchId: team.batchId } });
@@ -298,4 +298,32 @@ test("D-03 Scan Authorization against disposable PostgreSQL", async (t) => {
     await expect(404, "GET", `/jobs/${data.jobId}`, member);
     await expect(200, "GET", `/jobs/${data.jobId}`, owner);
   });
+  await t.test("owner actions are limited by the current workspace membership", async () => {
+    const delegate = "WORKSPACE_OWNER_DELEGATION_REQUIRED";
+    assert.equal((await expect(403, "POST", "/batches", owner, upload(workspace.id))).code, delegate);
+    await prisma.cacheRecord.update({ where: { id: record.id }, data: {
+      cacheStatus: "FRESH", expiresAt: new Date(Date.now() + 60000),
+    } });
+    for (const [path, body] of [
+      [teamScan], [job + "/retry"], [job + "/revalidate"],
+      ["/cache/stale", stale], [resultPath + "/reviews", review],
+    ]) {
+      assert.equal((await expect(403, "POST", path, owner, body)).code, delegate);
+    }
+    assert.equal((await expect(403, "PUT", assign, manager, { assigneeId: owner.id })).code, delegate);
+    await expect(200, "GET", job + "/results", owner);
+    await expect(200, "GET", job + "/export?format=csv", owner);
+    await expect(200, "GET", ws + "/members", manager);
+    assert.equal((await expect(403, "POST", ws + "/invitations", manager, { email: "member@example.test" })).code,
+      "WORKSPACE_OWNER_REQUIRED");
+    const nonMember = await account();
+    const retired = await expect(410, "POST", ws + "/members", owner, { userId: nonMember.id, role: "ADMIN" });
+    assert.equal(retired.code, "WORKSPACE_INVITATION_REQUIRED");
+    assert.equal(await prisma.workspaceMember.count({ where: { workspaceId: workspace.id, userId: nonMember.id } }), 0);
+    await expect(404, "POST", ws + "/members", nonMember, { userId: owner.id });
+    const ownBatch = await expect(201, "POST", "/batches", owner, upload());
+    const ownJob = await expect(202, "POST", "/batches/" + ownBatch.batchId + "/scan", owner);
+    assert.ok(ownJob.jobId);
+  });
+
 });

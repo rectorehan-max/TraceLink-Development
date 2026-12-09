@@ -1,0 +1,10 @@
+MongoDB logging is off (MONGODB_URI is not set).
+✔ simulated Resend with real auth and workspace routes (6339.2976ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6609.8781

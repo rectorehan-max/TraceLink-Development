@@ -80,12 +80,13 @@ test("D-05 against disposable PostgreSQL and controlled fixtures", async (t) => 
 
   const owner = await account();
   const outsider = await account();
+  const manager = await account();
   const admin = await account("ADMIN");
 
 
   const workspace = await prisma.workspace.create({ data: {
     name: "D05 fixtures", createdById: owner.id,
-    members: { create: { userId: owner.id, role: "OWNER" } },
+    members: { create: [{ userId: owner.id, role: "OWNER" }, { userId: manager.id, role: "ADMIN" }] },
   } });
 
   async function request(method, path, actor, body) {
@@ -99,7 +100,7 @@ test("D-05 against disposable PostgreSQL and controlled fixtures", async (t) => 
     assert.equal(result.status, status, `${method} ${path}: ${JSON.stringify(result.json)}`);
     return result.json;
   }
-  async function upload(paths, { actor = owner, keyword = "keyword", workspaceId } = {}) {
+  async function upload(paths, { keyword = "keyword", workspaceId, actor = workspaceId ? manager : owner } = {}) {
     const form = new FormData();
     form.set("file", new Blob([`url\n${paths.map((p) => fixtureOrigin + p).join("\n")}\n`]), "fixture.csv");
     form.set("targetKeyword", keyword);
@@ -107,7 +108,7 @@ test("D-05 against disposable PostgreSQL and controlled fixtures", async (t) => 
     const { batchId } = await expect(201, "POST", "/batches", actor, form);
     return prisma.urlBatch.findUniqueOrThrow({ where: { id: batchId }, include: { urls: { orderBy: { id: "asc" } } } });
   }
-  async function start(batch, actor = owner) {
+  async function start(batch, actor = batch.workspaceId ? manager : owner) {
     return expect(202, "POST", `/batches/${batch.id}/scan`, actor);
   }
   async function run(jobId) {
@@ -140,13 +141,13 @@ test("D-05 against disposable PostgreSQL and controlled fixtures", async (t) => 
     decision: "OVERRIDDEN", overrideStatus, reason: "Local review evidence",
   });
   const confirmed = { decision: "CONFIRMED", reason: "Confirmed automated finding" };
-  const write = (body, actor = owner, status = 201) => expect(status, "POST", reviewsPath, actor,
+  const write = (body, actor = manager, status = 201) => expect(status, "POST", reviewsPath, actor,
     new Blob([JSON.stringify(body)], { type: "application/json" }));
 
   await t.test("scope, result projections, filter counts and downloaded contents", async () => {
     await write(override("BROKEN"), outsider, 404);
     await write(override("BROKEN"), admin, 403);
-    await write(override("INVALID"), owner, 400);
+    await write(override("INVALID"), manager, 400);
     for (const path of [job + "/export", job + "/results", resultPath, reviewsPath]) {
       await expect(404, "GET", path, outsider);
       await expect(403, "GET", path, admin);
@@ -175,7 +176,7 @@ test("D-05 against disposable PostgreSQL and controlled fixtures", async (t) => 
     const expected = {
       "Effective Status": "BROKEN", "Original Status": "OPERATIONAL",
       "Review ID": String(review.id), "Review Decision": "OVERRIDDEN",
-      "Reviewer ID": String(owner.id), "Reviewed At (UTC)": review.createdAt, "HTTP Status": "200",
+      "Reviewer ID": String(manager.id), "Reviewed At (UTC)": review.createdAt, "HTTP Status": "200",
     };
     for (const [key, value] of Object.entries(expected)) assert.equal(csvRow[key], value, key);
     const xlsx = await expect(200, "GET", job + "/export?format=xlsx&status=BROKEN", owner);
@@ -223,7 +224,7 @@ test("D-05 against disposable PostgreSQL and controlled fixtures", async (t) => 
     await expire(batch);
     const preview = await expect(200, "GET", job + "/revalidation", owner);
     assert.deepEqual(preview.eligibleUrlIds, [batch.urls[0].id]);
-    const child = (await expect(202, "POST", job + "/revalidate", owner)).jobId;
+    const child = (await expect(202, "POST", job + "/revalidate", manager)).jobId;
     await run(child);
     const childRows = await expect(200, "GET", `/jobs/${child}/results`, owner);
     assert.equal(childRows.retryOfJobId, jobId);
@@ -231,7 +232,7 @@ test("D-05 against disposable PostgreSQL and controlled fixtures", async (t) => 
     assert.equal(childRows.results[0].latestReview, null);
     assert.equal(childRows.results[1].status, "NOT_SELECTED");
     await expect(200, "POST", `/workspaces/${workspace.id}/archive`, owner);
-    await write(confirmed, owner, 409);
+    await write(confirmed, manager, 409);
     const source = await expect(200, "GET", job + "/results", owner);
     assert.equal(source.results[0].status, "BROKEN");
     await expect(200, "GET", job + "/export?format=xlsx&status=BROKEN", owner);

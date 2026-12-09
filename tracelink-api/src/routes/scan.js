@@ -14,7 +14,7 @@ const { buildCsv, buildXlsx } = require("../lib/buildExport");
 const { logEvent, logSecurity } = require("../lib/logger");
 
 const {
-  requireSeoUser, batchScope, accessibleJobWhere, writableWorkspace, workspaceAction, workspaceActionSelect, memberPermissionDenied, scanWrite, deny, notFound,
+  requireSeoUser, batchScope, accessibleJobWhere, writableWorkspace, workspaceAction, workspaceActionSelect, workspaceRoleDenied, scanWrite, deny, notFound,
 } = require("../lib/scanAuthorization");
 
 const router = express.Router();
@@ -50,7 +50,7 @@ async function loadAccessibleJob(req, res, next, exporting) {
   if (!job) return res.status(404).json({ error: "Job not found" });
   if (exporting) {
     const { workspace } = job.batch;
-    const failure = memberPermissionDenied(workspace, workspace?.members[0]?.role, "export");
+    const failure = workspaceRoleDenied(workspace, workspace?.members[0]?.role, "export");
     if (failure) return deny(res, failure);
   }
   res.locals.scanJob = job;
@@ -288,7 +288,7 @@ function selectiveScan({ internal = false, failedOnly = false } = {}) {
       const failure = writableWorkspace(batch.workspace);
       if (!preview && failure) return failure;
       const permissionFailure = internal ? undefined :
-        memberPermissionDenied(batch.workspace, batch.workspace?.members[0]?.role, "refresh");
+        workspaceRoleDenied(batch.workspace, batch.workspace?.members[0]?.role, "refresh");
       if (!preview && permissionFailure) return permissionFailure;
       if (!preview && internal && !batch.workspace && batch.uploadedBy.accountStatus !== "ACTIVE") {
         return { status: 409, error: "The personal batch owner is inactive" };
@@ -329,6 +329,7 @@ function selectiveScan({ internal = false, failedOnly = false } = {}) {
         scopeOverlap,
         workspaceArchived: Boolean(failure),
         permissionDisabled: Boolean(permissionFailure),
+        permissionCode: permissionFailure?.code ?? null,
         personalOwnerInactive: !batch.workspace && batch.uploadedBy.accountStatus !== "ACTIVE",
         retryJobId: current.retryJob?.id ?? null,
         retryLimitReached: current.revalidationDepth >= maxRevalidationDepth,

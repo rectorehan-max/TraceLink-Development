@@ -1,5 +1,11 @@
 # Changelog
 
+## Post-D10 Test #5 corrections — 2026-12-09
+
+- Apply workspace-specific Owner delegation and cancel newly ineligible open assignments with history.
+- Require email invitations and matching recipient acceptance. Retire the legacy direct membership route with HTTP 410.
+- Add the Operator-to-System-Admin handoff for role-routed technical tickets and preserve both escalation steps.
+
 ## 2026-12-09 · Discrepancy 10
 
 - Add a bounded, authorized cross-job checked Analytics API using grouped PostgreSQL results and a repeatable-read snapshot.

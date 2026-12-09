@@ -83,12 +83,13 @@ test("D-04 against disposable PostgreSQL and controlled fixtures", async (t) => 
 
   const owner = await account();
   const outsider = await account();
+  const manager = await account();
   const admin = await account("ADMIN");
   const operator = await account("OPERATOR");
   const support = await account("SUPPORT");
   const workspace = await prisma.workspace.create({ data: {
     name: "D04 fixtures", createdById: owner.id,
-    members: { create: { userId: owner.id, role: "OWNER" } },
+    members: { create: [{ userId: owner.id, role: "OWNER" }, { userId: manager.id, role: "ADMIN" }] },
   } });
 
   async function request(method, path, actor, body) {
@@ -101,7 +102,7 @@ test("D-04 against disposable PostgreSQL and controlled fixtures", async (t) => 
     assert.equal(result.status, status, `${method} ${path}: ${JSON.stringify(result.json)}`);
     return result.json;
   }
-  async function upload(paths, { actor = owner, keyword = "keyword", workspaceId } = {}) {
+  async function upload(paths, { keyword = "keyword", workspaceId, actor = workspaceId ? manager : owner } = {}) {
     const form = new FormData();
     form.set("file", new Blob([`url\n${paths.map((p) => fixtureOrigin + p).join("\n")}\n`]), "fixture.csv");
     form.set("targetKeyword", keyword);
@@ -109,7 +110,7 @@ test("D-04 against disposable PostgreSQL and controlled fixtures", async (t) => 
     const { batchId } = await expect(201, "POST", "/batches", actor, form);
     return prisma.urlBatch.findUniqueOrThrow({ where: { id: batchId }, include: { urls: { orderBy: { id: "asc" } } } });
   }
-  async function start(batch, actor = owner) {
+  async function start(batch, actor = batch.workspaceId ? manager : owner) {
     return expect(202, "POST", `/batches/${batch.id}/scan`, actor);
   }
   async function run(jobId) {
@@ -169,7 +170,7 @@ test("D-04 against disposable PostgreSQL and controlled fixtures", async (t) => 
     const transient = queued.find(({ data }) => data.jobId === jobId && data.urlId === batch.urls[3].id);
     await assert.rejects(processScanTask({ ...transient, attemptsMade: 0 }), /Temporary URL check failure/);
     await run(jobId);
-    await expect(409, "POST", `/jobs/${jobId}/retry`, owner);
+    await expect(409, "POST", `/jobs/${jobId}/retry`, manager);
     const path = `/jobs/${jobId}/revalidate`;
     const internal = "/admin" + path;
     await expect(401, "POST", internal);
@@ -177,7 +178,7 @@ test("D-04 against disposable PostgreSQL and controlled fixtures", async (t) => 
     await expect(403, "POST", path, admin);
     await expect(404, "POST", path, outsider);
     const old = await prisma.scanResult.findMany({ where: { scanJobId: jobId }, orderBy: { id: "asc" } });
-    const review = await expect(201, "POST", `/results/${old[1].id}/reviews`, owner,
+    const review = await expect(201, "POST", `/results/${old[1].id}/reviews`, manager,
       new Blob([JSON.stringify({ decision: "CONFIRMED", reason: "Historical review" })],
         { type: "application/json" }));
     assert.ok(review);
@@ -187,13 +188,13 @@ test("D-04 against disposable PostgreSQL and controlled fixtures", async (t) => 
     assert.deepEqual(preview.freshUrlIds, [batch.urls[0].id]);
     assert.equal(preview.excludedUrlCount, 1);
     await expect(404, "GET", `/jobs/${jobId}/revalidation`, outsider);
-    const replies = await Promise.all([request("POST", path, owner), request("POST", internal, admin)]);
+    const replies = await Promise.all([request("POST", path, manager), request("POST", internal, admin)]);
     assert.deepEqual(replies.map((reply) => reply.status).sort(), [200, 202]);
     const [child] = replies.map((reply) => reply.json.jobId);
     assert.equal(child, replies[1].json.jobId);
-    await expect(409, "POST", `/batches/${batch.id}/scan`, owner);
+    await expect(409, "POST", `/batches/${batch.id}/scan`, manager);
     const sameScope = await upload(["/stale"], { workspaceId: workspace.id });
-    await expect(409, "POST", `/batches/${sameScope.id}/scan`, owner);
+    await expect(409, "POST", `/batches/${sameScope.id}/scan`, manager);
     const differentScope = await upload(["/stale"]);
     await run((await start(differentScope)).jobId);
     const selected = await run(child);

@@ -1,0 +1,19 @@
+(node:11328) Warning: Accessing non-existent property 'scanQueue' of module exports inside circular dependency
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:11328) Warning: Accessing non-existent property 'hasScanWorker' of module exports inside circular dependency
+MongoDB logging is off (MONGODB_URI is not set).
+▶ D-08 backend with disposable PostgreSQL
+  ✔ restore compares the archive epoch and reauthorizes the owner (358.0717ms)
+  ✔ analytics includes checked errors and excludes unselected and pending rows (94.5085ms)
+  ✔ support submission, queue and receiving-role resolution preserve escalation (192.7769ms)
+  ✔ Operator can report own incident and hand an assigned incident to Admin (312.2048ms)
+✔ D-08 backend with disposable PostgreSQL (2054.6718ms)
+✔ URL security retains protocol checks when development opts into private URLs (0.8479ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2379.7363

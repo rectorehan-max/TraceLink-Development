@@ -1,0 +1,17 @@
+MongoDB logging is off (MONGODB_URI is not set).
+Checking: https://fixture.example.test/reviewed
+Checking: https://fixture.example.test/untouched
+▶ D-05 against disposable PostgreSQL and controlled fixtures
+  ✔ scope, result projections, filter counts and downloaded contents (222.8259ms)
+  ✔ append-only concurrent reviews, ties and confirmation (156.4264ms)
+Checking: https://fixture.example.test/reviewed
+  ✔ cache reuse, revalidation lineage and archived workspace (222.2633ms)
+✔ D-05 against disposable PostgreSQL and controlled fixtures (961.1685ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2540.8923

@@ -1,0 +1,133 @@
+MongoDB logging is off (MONGODB_URI is not set).
+Checking: https://fixture.example.test/cache
+Checking: https://fixture.example.test/cache
+Checking: https://fixture.example.test/cache
+Checking: https://fixture.example.test/cache
+▶ D-04 against disposable PostgreSQL and controlled fixtures
+  ✔ normalize distinct paths and verify cache, isolation, keyword, criteria and freshness (454.6414ms)
+Checking: https://fixture.example.test/busy?status=503
+Checking: https://fixture.example.test/fresh
+Checking: https://fixture.example.test/stale
+Checking: https://fixture.example.test/denied?status=403
+Checking: https://fixture.example.test/busy?status=503
+Checking: https://fixture.example.test/stale
+Checking: https://fixture.example.test/stale
+Checking: https://fixture.example.test/busy?status=503
+  ✔ admin and SEO scope, selected stale and transient rows, completion and history (470.3639ms)
+Checking: https://fixture.example.test/individual-fresh
+Checking: https://fixture.example.test/individual-stale
+Checking: https://fixture.example.test/individual-stale-two
+Checking: https://fixture.example.test/individual-stale
+  ✔ individual refresh accepts only eligible rows from the source (210.3638ms)
+Checking: https://fixture.example.test/fresh-only
+  ✔ retry failed submissions, all-fresh exclusion, queue and worker errors, bounded lineage (175.3735ms)
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-0
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-1
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-2
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-3
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-4
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-5
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-6
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-7
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-8
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-9
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-10
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-11
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-12
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-13
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-14
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-15
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-16
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-17
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-18
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-19
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-3
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-7
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-11
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-0-15
+D04_BENCH {"repeat":0,"cold":{"fetch":20,"extract":20,"evaluate":20,"ms":340},"warm":{"fetch":0,"extract":0,"evaluate":0,"ms":174.5},"selective":{"fetch":4,"extract":4,"evaluate":4,"ms":85.1}}
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-0
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-1
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-2
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-3
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-4
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-5
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-6
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-7
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-8
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-9
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-10
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-11
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-12
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-13
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-14
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-15
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-16
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-17
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-18
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-19
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-3
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-7
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-11
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-1-15
+D04_BENCH {"repeat":1,"cold":{"fetch":20,"extract":20,"evaluate":20,"ms":321.2},"warm":{"fetch":0,"extract":0,"evaluate":0,"ms":165.4},"selective":{"fetch":4,"extract":4,"evaluate":4,"ms":97.3}}
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-0
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-1
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-2
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-3
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-4
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-5
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-6
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-7
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-8
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-9
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-10
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-11
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-12
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-13
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-14
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-15
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-16
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-17
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-18
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-19
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-3
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-7
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-11
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-2-15
+D04_BENCH {"repeat":2,"cold":{"fetch":20,"extract":20,"evaluate":20,"ms":316.4},"warm":{"fetch":0,"extract":0,"evaluate":0,"ms":157.2},"selective":{"fetch":4,"extract":4,"evaluate":4,"ms":93.2}}
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-0
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-1
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-2
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-3
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-4
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-5
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-6
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-7
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-8
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-9
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-10
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-11
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-12
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-13
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-14
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-15
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-16
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-17
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-18
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-19
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-3
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-7
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-11
+Checking: https://fixture.example.test/bench-538a13b8-af8b-40c8-85bb-e47c6b4f41b4-3-15
+D04_BENCH {"repeat":3,"cold":{"fetch":20,"extract":20,"evaluate":20,"ms":312.4},"warm":{"fetch":0,"extract":0,"evaluate":0,"ms":159.2},"selective":{"fetch":4,"extract":4,"evaluate":4,"ms":82.3}}
+  ✔ repeatable cache and selective processing benchmark (2383.6491ms)
+✔ D-04 against disposable PostgreSQL and controlled fixtures (4493.3127ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5446.4958
