@@ -26,8 +26,7 @@ const STEPS = [
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function Overview({ account, activeWorkspace, onNewScan, onOpenJob, onViewHistory }) {
-  const firstName = account?.fullName?.split(/\s+/)[0];
+function Overview({ activeWorkspace, onNewScan, onOpenJob, onViewHistory }) {
   const [recent, setRecent] = useState(null);
   const [error, setError] = useState(null);
 
@@ -49,7 +48,7 @@ function Overview({ account, activeWorkspace, onNewScan, onOpenJob, onViewHistor
 
   return (
     <div className="page">
-      <PageHeader title={firstName ? `Hello, ${firstName}` : "Overview"}>
+      <PageHeader title="Overview">
         Check which links in a spreadsheet still work, then review and export the ones that need fixing.
       </PageHeader>
 

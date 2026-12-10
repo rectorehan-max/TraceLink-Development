@@ -380,9 +380,7 @@
   min-height: 100vh;
   place-items: center;
   padding: 32px 16px;
-  background:
-    radial-gradient(60rem 30rem at 50% -10%, rgba(91, 226, 207, 0.07), transparent 70%),
-    var(--canvas);
+  background: var(--canvas);
 }
 
 .auth-panel {
@@ -2971,10 +2969,6 @@
   transform: translateY(1px) scale(0.985);
 }
 
-.button-primary:hover:not(:disabled) {
-  box-shadow: 0 6px 18px -8px rgba(91, 226, 207, 0.55);
-}
-
 /* ---- Result drawer ---- */
 .drawer-scrim {
   animation: fade-in var(--dur-2) ease backwards;
@@ -3090,7 +3084,7 @@
 .trace-line > :nth-child(6) { animation-delay: 350ms; }
 
 .trace-line > .trace-end {
-  animation: trace-land 0.45s var(--ease-spring) backwards;
+  animation: trace-land var(--dur-3) var(--ease-out) backwards;
   animation-delay: 380ms;
 }
 
@@ -3160,82 +3154,6 @@
 @keyframes value-glow {
   from {
     color: var(--teal);
-  }
-}
-
-/* =====================================================================
-   Hover light
-   A soft teal light follows the pointer across anything clickable, and
-   panels brighten their edge as the pointer passes. The position comes
-   from lib/spotlight.js (--mx, --my). The light sits behind the text, so
-   contrast is unchanged. Mouse and trackpad only.
-   ===================================================================== */
-
-@media (hover: hover) and (pointer: fine) {
-  .button,
-  .icon-button,
-  .nav-item,
-  .account-link,
-  .stat-button,
-  .choice,
-  .demo-actor,
-  .ticket-summary,
-  .data-table tbody tr {
-    --glow: rgba(91, 226, 207, 0.16);
-    --glow-size: 140px;
-  }
-
-  .button-primary,
-  .button-danger {
-    --glow: rgba(255, 255, 255, 0.32);
-  }
-
-  .data-table tbody tr {
-    --glow: rgba(91, 226, 207, 0.13);
-    --glow-size: 300px;
-  }
-
-  .button:hover:not(:disabled),
-  .icon-button:hover:not(:disabled),
-  .nav-item:hover,
-  .account-link:hover,
-  .stat-button:hover:not(:disabled),
-  .choice:hover,
-  .demo-actor:hover,
-  .ticket-summary:hover,
-  .data-table tbody tr:hover {
-    background-image: radial-gradient(
-      var(--glow-size) circle at var(--mx, 50%) var(--my, 50%),
-      var(--glow),
-      transparent 70%
-    );
-  }
-
-  /* Panels: a faint wash of light inside, and an edge that brightens. */
-  .panel {
-    transition: border-color var(--dur-2) ease;
-  }
-
-  .panel:hover {
-    border-color: rgba(91, 226, 207, 0.22);
-    background-image: radial-gradient(
-      420px circle at var(--mx, 50%) var(--my, -200px),
-      rgba(91, 226, 207, 0.045),
-      transparent 70%
-    );
-  }
-}
-
-@media (hover: hover) and (pointer: fine) {
-  /* Rows: light positioned against the screen so it stays one continuous
-     glow across the row's cells. */
-  .data-table tbody tr:hover {
-    background-image: radial-gradient(
-      var(--glow-size) circle at var(--cx, -999px) var(--cy, -999px),
-      var(--glow),
-      transparent 70%
-    );
-    background-attachment: fixed;
   }
 }
 
@@ -3402,7 +3320,7 @@ p.job-diagnostics {
 }
 
 .legal-head h1 {
-  font: 700 26px/1.25 var(--display);
+  font: 500 26px/1.25 var(--display);
 }
 
 .legal-draft {
@@ -3660,17 +3578,9 @@ p.job-diagnostics {
    brand, every page title and the sidebar. Everything else stays quiet.
    ===================================================================== */
 
-/* A faint survey grid behind the content: texture, not decoration. */
-.main-area {
-  background-image: radial-gradient(circle at 1px 1px, rgba(175, 208, 199, 0.065) 1px, transparent 1.5px);
-  background-size: 24px 24px;
-  background-attachment: fixed;
-}
-
 /* Brand mark: the route glyph on teal. */
 .brand-mark {
   border-radius: 10px;
-  box-shadow: 0 6px 18px -10px rgba(91, 226, 207, 0.7);
 }
 
 /* Page titles sit on a route: hollow start, line, lit destination. */
@@ -3695,7 +3605,7 @@ p.job-diagnostics {
   right: 6px;
   bottom: 4px;
   height: 1.5px;
-  background: linear-gradient(90deg, var(--line-strong), rgba(91, 226, 207, 0.45) 72%, var(--teal));
+  background: var(--line-strong);
   border-radius: 1px;
 }
 
@@ -3708,12 +3618,11 @@ p.job-diagnostics {
   height: 10px;
   border-radius: 50%;
   background: var(--teal);
-  box-shadow: 0 0 0 4px rgba(91, 226, 207, 0.14);
 }
 
 .page-header h1 {
-  font: 700 30px/1.15 var(--display);
-  letter-spacing: -0.012em;
+  font: 500 30px/1.15 var(--display);
+  letter-spacing: 0;
 }
 
 /* Sidebar: each menu group hangs off a route rail; the open page is the lit node. */
@@ -3762,7 +3671,6 @@ p.job-diagnostics {
   margin-top: -4.5px;
   border-radius: 50%;
   background: var(--teal);
-  box-shadow: 0 0 0 4px rgba(91, 226, 207, 0.16);
   z-index: 1;
   animation-name: node-in;
 }
@@ -3776,11 +3684,11 @@ p.job-diagnostics {
 /* Panels: a little light at the top edge so sections read as lifted, not boxed. */
 .panel {
   border-radius: 12px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.018), transparent 140px), var(--panel);
+  background: var(--panel);
 }
 
 .panel-head h2 {
-  font-weight: 700;
+  font-weight: 600;
 }
 
 /* Empty states: a ring instead of a filled tile. */
@@ -3821,12 +3729,9 @@ p.job-diagnostics {
   align-items: center;
   margin-bottom: 24px;
   padding: 26px 28px;
-  border: 1px solid rgba(91, 226, 207, 0.18);
+  border: 1px solid var(--line);
   border-radius: 14px;
-  background:
-    radial-gradient(120% 140% at 0% 0%, rgba(91, 226, 207, 0.1), transparent 55%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent),
-    var(--panel);
+  background: var(--panel);
 }
 
 .health-figure {
@@ -3835,8 +3740,8 @@ p.job-diagnostics {
 }
 
 .health-share {
-  font: 700 64px/0.95 var(--display);
-  letter-spacing: -0.03em;
+  font: 500 56px/1 var(--display);
+  letter-spacing: -0.02em;
   color: var(--lime);
   font-variant-numeric: tabular-nums;
 }
@@ -3888,7 +3793,7 @@ p.job-diagnostics {
   top: 17px;
   height: 2px;
   border-radius: 2px;
-  background: linear-gradient(90deg, rgba(175, 208, 199, 0.18), rgba(91, 226, 207, 0.55));
+  background: var(--line-strong);
 }
 
 .health-stop {
@@ -3920,7 +3825,7 @@ p.job-diagnostics {
 .health-node:hover,
 .health-node:focus-visible {
   outline: none;
-  transform: translateY(-50%) scale(1.15);
+  transform: translateY(-50%);
   box-shadow: 0 0 0 4px var(--panel), 0 0 0 6px var(--teal);
 }
 
@@ -4605,9 +4510,7 @@ p.job-diagnostics {
   margin: 0;
 }
 .escalation-facts dt {
-  font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 13px;
   color: var(--muted);
 }
 .escalation-facts dd {
