@@ -1,0 +1,12 @@
+Run 2026-12-10T10:52:02.3916693+08:00
+transactional-email migrations=24 test-exit=0
+account-lifecycle migrations=24 test-exit=0
+scan-authorization migrations=24 test-exit=0
+cache-revalidation migrations=24 test-exit=0
+manual-override migrations=24 test-exit=0
+review-assignment migrations=24 test-exit=0
+workspace-permissions migrations=24 test-exit=0
+scope-reconciliation migrations=24 test-exit=0
+cohort-analytics migrations=24 test-exit=0
+Prisma diff exit=0
+Logger contract exit=0

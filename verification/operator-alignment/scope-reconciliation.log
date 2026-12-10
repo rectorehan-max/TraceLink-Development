@@ -1,0 +1,21 @@
+(node:12500) Warning: Accessing non-existent property 'scanQueue' of module exports inside circular dependency
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:12500) Warning: Accessing non-existent property 'hasScanWorker' of module exports inside circular dependency
+MongoDB logging is off (MONGODB_URI is not set).
+▶ D-08 backend with disposable PostgreSQL
+  ✔ restore compares the archive epoch and reauthorizes the owner (398.5513ms)
+  ✔ analytics includes checked errors and excludes unselected and pending rows (113.8116ms)
+  ✔ Operator can submit and track an ordinary ticket that Support triages and resolves (221.4523ms)
+  ✔ Support can escalate unresolved tickets only to Admin and races commit one transition (189.3798ms)
+  ✔ Only a signed-in active Operator can create a scoped technical escalation with justification (239.2778ms)
+  ✔ Direct submission is idempotent under concurrency and only Admin receives or resolves it (355.3419ms)
+✔ D-08 backend with disposable PostgreSQL (3367.7881ms)
+✔ URL security retains protocol checks when development opts into private URLs (0.5312ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3810.2494

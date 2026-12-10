@@ -9,17 +9,29 @@ assert.equal(db.hostname, "127.0.0.1");
 assert.match(db.pathname, /^\/tracelink_d08_test(?:_[a-z0-9]+)?$/);
 process.env.LOG_TO_MONGODB = "false";
 process.env.NODE_ENV = "test";
+const { requestContext } = require("../src/lib/requestContext");
 const prisma = require("../src/lib/prisma");
 const { hashToken } = require("../src/lib/accountSession");
 const { hashPassword } = require("../src/lib/password");
 const { blockedReason } = require("../src/lib/urlGuard");
 
+const logger = require("../src/lib/logger");
+const originalLogSecurity = logger.logSecurity;
+const ticketEvents = [];
+logger.logSecurity = (req, res, event) => {
+  if (["TICKET_ESCALATED", "ESCALATION_RESOLVED"].includes(event.event_type)) {
+    ticketEvents.push({ ...event, correlationId: res.locals.correlationId });
+  }
+  return originalLogSecurity(req, res, event);
+};
+
 require.cache[require.resolve("../src/queue/queue")] = { exports: {} };
 
 test("D-08 backend with disposable PostgreSQL", async (t) => {
   const app = express();
+  app.use(requestContext);
   app.use(express.json());
-  for (const name of ["scan", "workspaces", "support"]) {
+  for (const name of ["scan", "workspaces", "support", "admin"]) {
     app.use("/api", require(`../src/routes/${name}`));
   }
   const server = app.listen(0, "127.0.0.1");
@@ -40,17 +52,17 @@ test("D-08 backend with disposable PostgreSQL", async (t) => {
     return { id: user.id, token };
   }
 
-  const [owner, member, outsider, support, admin, operator] = await Promise.all(
-    ["USER", "USER", "USER", "SUPPORT", "ADMIN", "OPERATOR"].map(account),
+  const [owner, member, outsider, support, admin, operator, secondOperator] = await Promise.all(
+    ["USER", "USER", "USER", "SUPPORT", "ADMIN", "OPERATOR", "OPERATOR"].map(account),
   );
 
-  async function call(method, path, actor, data) {
+  async function call(method, path, actor, data, headers) {
     const res = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
       method,
-      headers: { Authorization: `Bearer ${actor.token}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${actor.token}`, "Content-Type": "application/json", ...headers },
       body: JSON.stringify(data),
     });
-    return { status: res.status, body: res.status === 204 ? null : await res.json() };
+    return { status: res.status, correlationId: res.headers.get("x-request-id"), body: res.status === 204 ? null : await res.json() };
   }
 
   async function expect(status, ...request) {
@@ -117,73 +129,139 @@ test("D-08 backend with disposable PostgreSQL", async (t) => {
     assert.deepEqual(data.evaluations, { "EVALUATION:NONE": 1 });
   });
 
-  await t.test("support submission, queue and receiving-role resolution preserve escalation", async () => {
-    const input = { subject: "Fixture", description: "Verification evidence", workspaceId: workspace.id };
-    await expect(400, "POST", "/support/tickets", outsider, input);
-    const { ticket } = await expect(201, "POST", "/support/tickets", member, input);
-    await expect(404, "GET", `/support/tickets/${ticket.id}`, outsider);
-    await expect(403, "GET", "/support/queue", member);
-    const { tickets } = await expect(200, "GET", "/support/queue?limit=1", support);
-    assert.equal(tickets[0].id, ticket.id);
-    const path = `/support/queue/${ticket.id}`;
-    await expect(200, "PATCH", path + "/assignment", support, { assigneeId: support.id });
-    const attempts = await Promise.all(["ADMIN", "OPERATOR"].map((toRole) =>
-      call("PATCH", path + "/escalation", support, { toRole, note: "fixture evidence" })));
-    assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 409]);
-    const toAdmin = attempts.find(({ status }) => status === 200).body.ticket.escalatedToRole === "ADMIN";
-    const target = `/support/escalations/${ticket.id}/resolution`;
-    const resolution = { resolution: "Completed fixture resolution" };
-    await expect(409, "PATCH", path + "/resolution", support, resolution);
-    await expect(404, "PATCH", target, toAdmin ? operator : admin, resolution);
-    await expect(200, "PATCH", target, toAdmin ? admin : operator, resolution);
-    await expect(409, "PATCH", target, toAdmin ? admin : operator, resolution);
-  });
-  await t.test("Operator can report own incident and hand an assigned incident to Admin", async () => {
-    const resolution = { resolution: "Fixed service incident" };
-    const handoff = { toRole: "ADMIN", note: "Requires system administrator authority" };
-    const submit = (actor) => expect(201, "POST", "/support/tickets", actor, {
-      subject: "Service incident", description: "Fixture evidence", issueType: "SCAN_PROBLEM",
+  const ticketsPath = "/support/tickets";
+  const directPath = ticketsPath + "/direct-escalation";
+  const incident = { subject: "Worker incident", description: "Fixture evidence", issueType: "TECHNICAL_INCIDENT",
+    note: "Requires System Administrator intervention" };
+  const key = () => ({ "Idempotency-Key": randomUUID() });
+  const resolution = { resolution: "Fixed fixture incident" };
+
+  await t.test("Operator can submit and track an ordinary ticket that Support triages and resolves", async () => {
+    const input = { subject: "Routine issue", description: "Fixture evidence", workspaceId: workspace.id };
+    await expect(400, "POST", ticketsPath, outsider, input);
+    const { ticket } = await expect(201, "POST", ticketsPath, operator, {
+      ...input, workspaceId: null, toRole: "ADMIN", note: "Ordinary submissions ignore routing fields",
     });
-    const { ticket: own } = await submit(operator);
-    const { ticket } = await submit(member);
-    const receive = "/support/escalations/" + ticket.id;
-    const queue = "/support/queue/" + ticket.id;
+    assert.equal(ticket.requesterId, operator.id);
+    assert.equal(ticket.escalatedToRole, null);
+    assert.ok((await expect(200, "GET", ticketsPath, operator)).tickets.some(({ id }) => id === ticket.id));
+    await expect(404, "GET", ticketsPath + "/" + ticket.id, secondOperator);
     await expect(403, "GET", "/support/queue", operator);
-    await expect(200, "GET", "/support/tickets/" + own.id, operator);
-    await expect(404, "GET", "/support/tickets/" + ticket.id, operator);
-    await expect(404, "PATCH", receive + "/escalation", operator, handoff);
-    await expect(200, "PATCH", "/support/queue/" + own.id + "/escalation", support,
-      { toRole: "OPERATOR", note: "Own ticket" });
-    await expect(403, "PATCH", "/support/escalations/" + own.id + "/escalation", operator, handoff);
+    await expect(403, "GET", "/support/queue", admin);
+    await expect(403, "GET", "/admin/users", operator);
+    assert.equal((await expect(200, "GET", "/support/queue?limit=1", support)).tickets[0].id, ticket.id);
+    const path = "/support/queue/" + ticket.id;
+    await expect(403, "PATCH", path + "/assignment", operator, { assigneeId: support.id });
+    await expect(404, "PATCH", path + "/assignment", support, { assigneeId: operator.id });
+    await expect(200, "PATCH", path + "/assignment", support, { assigneeId: support.id });
+    await expect(200, "PATCH", path + "/resolution", support, resolution);
+    await expect(409, "PATCH", path + "/escalation", support, { toRole: "ADMIN", note: "Already resolved" });
+    assert.equal((await expect(200, "GET", ticketsPath + "/" + ticket.id, operator)).ticket.status, "RESOLVED");
+  });
 
-    await expect(200, "PATCH", queue + "/escalation", support, { toRole: "OPERATOR", note: "First hop" });
-    await expect(400, "PATCH", receive + "/escalation", operator, { toRole: "ADMIN", note: " " });
-    await expect(400, "PATCH", receive + "/escalation", operator, { toRole: "OPERATOR", note: "Loop" });
-    await expect(403, "PATCH", receive + "/escalation", admin, handoff);
-    const attempts = await Promise.all([1, 2].map(() => call("PATCH", receive + "/escalation", operator, handoff)));
-    assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 404]);
-    const handed = attempts.find(({ status }) => status === 200).body.ticket;
-    assert.equal(handed.escalationNote, "First hop");
-    assert.equal(handed.escalatedById, support.id);
-    assert.equal(handed.operatorHandoffById, operator.id);
-    assert.equal(handed.operatorHandoffNote, handoff.note);
-    const queueIds = async (actor) => (await expect(200, "GET", "/support/escalations", actor)).tickets.map(({ id }) => id);
-    assert.ok((await queueIds(admin)).includes(ticket.id));
-    assert.ok(!(await queueIds(operator)).includes(ticket.id));
-    await expect(409, "PATCH", queue + "/resolution", support, resolution);
-    await expect(404, "PATCH", receive + "/resolution", operator, resolution);
-    await expect(200, "PATCH", receive + "/resolution", admin, resolution);
+  await t.test("Support can escalate unresolved tickets only to Admin and races commit one transition", async () => {
+    const { ticket } = await expect(201, "POST", ticketsPath, member, {
+      subject: "Support fixture", description: "Fixture evidence", workspaceId: workspace.id,
+    });
+    const path = "/support/queue/" + ticket.id;
+    await expect(400, "PATCH", path + "/escalation", support, { toRole: "OPERATOR", note: "Legacy route" });
+    await expect(400, "PATCH", path + "/escalation", support, { toRole: "ADMIN", note: " " });
+    const payload = { toRole: "ADMIN", note: "Needs Admin access" };
+    await expect(403, "PATCH", path + "/escalation", operator, payload);
+    const attempts = await Promise.all([1, 2].map(() => call("PATCH", path + "/escalation", support, payload)));
+    assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 409]);
+    for (const { status, body, correlationId } of attempts) {
+      if (status === 409) {
+        assert.equal(body.code, "TICKET_ESCALATED");
+        assert.equal(body.correlationId, correlationId);
+      }
+    }
+    const updated = attempts.find(({ status }) => status === 200).body.ticket;
+    assert.equal(updated.escalatedToRole, "ADMIN");
+    assert.equal(updated.escalatedById, support.id);
+    assert.equal(updated.escalationNote, payload.note);
+    await expect(409, "PATCH", path + "/resolution", support, resolution);
+    await expect(409, "PATCH", path + "/assignment", support, { assigneeId: support.id });
+    const target = "/support/escalations/" + ticket.id;
+    await expect(403, "PATCH", target + "/resolution", operator, resolution);
+    await expect(403, "PATCH", target + "/resolution", support, resolution);
+    const race = await Promise.all([1, 2].map(() => call("PATCH", target + "/resolution", admin, resolution)));
+    assert.deepEqual(race.map(({ status }) => status).sort(), [200, 409]);
+    assert.equal((await expect(200, "GET", ticketsPath + "/" + ticket.id, member)).ticket.status, "RESOLVED");
+  });
 
-    const { ticket: contested } = await submit(member);
-    await expect(200, "PATCH", "/support/queue/" + contested.id + "/escalation", support,
-      { toRole: "OPERATOR", note: "Racing handoff and resolution" });
-    const contest = "/support/escalations/" + contested.id;
-    const race = await Promise.all([
-      call("PATCH", contest + "/escalation", operator, handoff),
-      call("PATCH", contest + "/resolution", operator, resolution),
-    ]);
-    assert.equal(race.filter(({ status }) => status === 200).length, 1);
-    assert.equal(race[1].status === 200 ? race[0].status : race[1].status, race[1].status === 200 ? 409 : 404);
+  await t.test("Only a signed-in active Operator can create a scoped technical escalation with justification", async () => {
+    await expect(401, "POST", directPath, { token: "invalid" }, incident, key());
+    for (const actor of [admin, support, member]) {
+      await expect(403, "POST", directPath, actor, incident, key());
+    }
+    const inactive = await account("OPERATOR");
+    await prisma.user.update({ where: { id: inactive.id }, data: { accountStatus: "SUSPENDED" } });
+    await expect(401, "POST", directPath, inactive, incident, key());
+    const expired = await account("OPERATOR");
+    await prisma.accountSession.updateMany({
+      where: { tokenHash: hashToken(expired.token) }, data: { expiresAt: new Date(0) },
+    });
+    await expect(401, "POST", directPath, expired, incident, key());
+    const revoked = await account("OPERATOR");
+    await prisma.accountSession.deleteMany({ where: { tokenHash: hashToken(revoked.token) } });
+    await expect(401, "POST", directPath, revoked, incident, key());
+    for (const input of [
+      { ...incident, note: " " }, { ...incident, note: "x".repeat(2001) },
+      { ...incident, issueType: "ACCOUNT_ACCESS" }, { ...incident, issueType: "OTHER" },
+      { ...incident, toRole: "OPERATOR" }, { ...incident, requesterId: member.id },
+      { ...incident, ticketId: 1 }, { ...incident, workspaceId: workspace.id },
+    ]) {
+      await expect(400, "POST", directPath, operator, input, key());
+    }
+    await expect(400, "POST", directPath, operator, incident);
+    await expect(400, "POST", directPath, operator, incident, { "Idempotency-Key": "invalid" });
+  });
+
+  await t.test("Direct submission is idempotent under concurrency and only Admin receives or resolves it", async () => {
+    const headers = key();
+    const attempts = await Promise.all([1, 2].map(() => call("POST", directPath, operator, incident, headers)));
+    assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 201]);
+    const created = attempts.find(({ status }) => status === 201);
+    const { ticket } = created.body;
+    assert.equal(attempts.find(({ status }) => status === 200).body.ticket.id, ticket.id);
+    const events = ticketEvents.filter((event) => event.metadata.ticket_id === ticket.id);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].action, "OPERATOR_DIRECT_ESCALATION");
+    assert.equal(events[0].correlationId, created.correlationId);
+    assert.equal(ticket.requesterId, operator.id);
+    assert.equal(ticket.escalatedById, operator.id);
+    assert.equal(ticket.escalatedToRole, "ADMIN");
+    assert.equal(ticket.assigneeId, null);
+    assert.equal(ticket.status, "OPEN");
+    assert.equal(ticket.escalationNote, incident.note);
+    assert.ok(ticket.escalatedAt);
+    assert.equal(ticket.directRequestKey, undefined);
+    const changed = await expect(409, "POST", directPath, operator, { ...incident, subject: "Changed" }, headers);
+    assert.equal(changed.code, "IDEMPOTENCY_CONFLICT");
+    const ownPath = ticketsPath + "/" + ticket.id;
+    await expect(404, "GET", ownPath, secondOperator);
+    await expect(404, "GET", ownPath, support);
+    assert.ok((await expect(200, "GET", ticketsPath, operator)).tickets.some(({ id }) => id === ticket.id));
+    assert.equal(await prisma.supportTicket.count({ where: { requesterId: operator.id, issueType: incident.issueType } }), 1);
+    assert.ok(!(await expect(200, "GET", "/support/queue", support)).tickets.some(({ id }) => id === ticket.id));
+    assert.ok((await expect(200, "GET", "/support/escalations", admin)).tickets.some(({ id }) => id === ticket.id));
+    for (const actor of [operator, secondOperator, support, member]) {
+      await expect(403, "GET", "/support/escalations", actor);
+      await expect(403, "PATCH", "/support/escalations/" + ticket.id + "/resolution", actor, resolution);
+    }
+    const stale = await fetch(`http://127.0.0.1:${server.address().port}/api/support/escalations/${ticket.id}/escalation`, {
+      method: "PATCH", headers: { Authorization: `Bearer ${operator.token}` },
+    });
+    assert.equal(stale.status, 404);
+    const supportPath = "/support/queue/" + ticket.id;
+    await expect(404, "PATCH", supportPath + "/assignment", support, { assigneeId: support.id });
+    await expect(404, "PATCH", supportPath + "/escalation", support, { toRole: "ADMIN", note: "Fixture" });
+    await expect(404, "PATCH", supportPath + "/resolution", support, resolution);
+    await expect(200, "PATCH", "/support/escalations/" + ticket.id + "/resolution", admin, resolution);
+    assert.equal((await expect(200, "GET", ownPath, operator)).ticket.resolution, resolution.resolution);
+    assert.equal((await expect(200, "POST", directPath, operator, incident, headers)).ticket.status, "RESOLVED");
+    assert.notEqual((await expect(201, "POST", directPath, secondOperator, incident, headers)).ticket.id, ticket.id);
   });
 
 });

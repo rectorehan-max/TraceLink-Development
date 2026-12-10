@@ -393,6 +393,10 @@ model SupportTicket {
   operatorHandoffAt   DateTime? @map("operator_handoff_at")
   operatorHandoffBy   User?     @relation("OperatorTicketHandoff", fields: [operatorHandoffById], references: [id], onDelete: Restrict, map: "support_ticket_operator_handoff_by_user_id_fkey")
 
+  directRequestKey      String?   @map("direct_request_key") @db.Uuid
+  legacyReroutedAt      DateTime? @map("legacy_rerouted_at")
+  legacyRerouteReason   String?   @map("legacy_reroute_reason") @db.VarChar(80)
+
   // SRS FR-8.2 ticket fields (added 20261207): issue type, severity and an
   // optional workspace the problem concerns.
   issueType   String         @default("OTHER") @map("issue_type") @db.VarChar(40)
@@ -400,6 +404,7 @@ model SupportTicket {
   workspaceId Int?           @map("workspace_id")
   workspace   Workspace?     @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
 
+  @@unique([requesterId, directRequestKey], map: "support_ticket_requester_direct_key")
   @@index([requesterId, id])
   @@index([assigneeId])
   @@index([escalatedToRole, status])

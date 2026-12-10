@@ -1,5 +1,12 @@
 # Changelog
 
+## Post-D10 Operator escalation alignment — 2026-12-10
+
+- Let active Platform Operators submit ordinary requests to Support or directly escalate their own technical incidents to System Administrator with justification and requester-scoped idempotency.
+- Restrict escalation reception and resolution to System Administrator. Keep ordinary ticket triage, assignment, resolution and escalation to Admin with IT Support. Remove the legacy Operator forwarding route.
+- Reroute unresolved Operator escalations with a system migration record and preserve historical resolutions and handoffs.
+- Add ADR 084, cumulative verification evidence, updated integration and Test 6 checklists, and exact UC-07, UCD, activity diagram and SRS replacement guidance.
+
 ## Post-D10 Test #5 corrections — 2026-12-09
 
 - Apply workspace-specific Owner delegation and cancel newly ineligible open assignments with history.

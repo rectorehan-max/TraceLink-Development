@@ -1,0 +1,13 @@
+Log event dropped (processing_events): missing scan_job_id
+MongoDB logging is off (MONGODB_URI is not set).
+✔ all four documented collection contracts accept their required fields (2.518ms)
+✔ event metadata is sanitized before optional persistence (0.5537ms)
+✔ optional logging disables writes when configured off (0.3005ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 122.6027

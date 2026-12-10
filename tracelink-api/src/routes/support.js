@@ -17,6 +17,9 @@ function boundedText(value, max) {
 // SRS FR-8.2 ticket categories (added 20261207). The SRS names the fields but not
 // their values; these are the team's to adjust.
 const ISSUE_TYPES = ["SCAN_PROBLEM", "RESULTS_REPORTS", "ACCOUNT_ACCESS", "WORKSPACE", "DATA_PRIVACY", "OTHER"];
+const TECHNICAL_INCIDENT_TYPES = ["TECHNICAL_INCIDENT", "SCAN_PROBLEM", "RESULTS_REPORTS"];
+const DIRECT_FIELDS = ["subject", "description", "issueType", "severity", "workspaceId", "note"];
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 
 function positiveId(value) {
@@ -26,20 +29,49 @@ function positiveId(value) {
 }
 
 // <---- Personal Support Tickets START ---->
-router.post("/support/tickets", requireAccount, async (req, res) => {
+router.post("/support/tickets", requireAccount, (req, res) => submitTicket(req, res));
+router.post("/support/tickets/direct-escalation", requireAccount, requireInternalRole("OPERATOR"),
+  (req, res) => submitTicket(req, res, true));
+
+async function submitTicket(req, res, direct = false) {
   const subject = boundedText(req.body?.subject, 150);
   const description = boundedText(req.body?.description, 4000);
   if (!subject || !description) {
-    return res.status(400).json({ error: "Provide a subject and a description within 150 and 4000 characters" });
+    return sendTicket(res, { status: 400, code: "INVALID_TICKET",
+      error: "Provide a subject and a description within 150 and 4000 characters" });
   }
   // SRS FR-8.2 (added 20261207): issue type, severity and an optional workspace.
   const { issueType = "OTHER", severity = "MEDIUM", workspaceId = null } = req.body ?? {};
-  if (!ISSUE_TYPES.includes(issueType) || !SEVERITIES.includes(severity)) {
-    return res.status(400).json({ error: "Choose a valid issue type and severity" });
+  const allowedTypes = direct ? TECHNICAL_INCIDENT_TYPES : ISSUE_TYPES;
+  if (!allowedTypes.includes(issueType) || !SEVERITIES.includes(severity)) {
+    return sendTicket(res, { status: 400, code: "INVALID_TICKET_CATEGORY",
+      error: direct ? "Choose a technical incident type and a valid severity" : "Choose a valid issue type and severity" });
+  }
+  const note = direct ? boundedText(req.body?.note, 2000) : null;
+  const directRequestKey = direct ? req.get("Idempotency-Key")?.toLowerCase() : null;
+  if (direct && (!note || !directRequestKey || !UUID_V4.test(directRequestKey)
+    || Object.keys(req.body).some((field) => !DIRECT_FIELDS.includes(field)))) {
+    return sendTicket(res, { status: 400, code: "INVALID_DIRECT_ESCALATION",
+      error: "Provide a justification of up to 2000 characters and a UUID v4 Idempotency-Key. Use only incident fields." });
   }
   const result = await lifecycleTransaction(async (tx) => {
     const actor = await currentActor(tx, req, res);
     if (!actor) return { status: 401, error: "Sign-in required" };
+    if (direct && actor.internalRole !== "OPERATOR") {
+      return { status: 403, code: "OPERATOR_REQUIRED", error: "Active Platform Operator access required" };
+    }
+    if (direct) {
+      const previous = await tx.supportTicket.findUnique({
+        where: { requesterId_directRequestKey: { requesterId: actor.id, directRequestKey } },
+      });
+      if (previous) {
+        const sameIncident = previous.subject === subject && previous.description === description
+          && previous.issueType === issueType && previous.severity === severity
+          && previous.workspaceId === workspaceId && previous.escalationNote === note;
+        if (sameIncident) return { ticket: previous, replay: true };
+        return { status: 409, code: "IDEMPOTENCY_CONFLICT", error: "This key already identifies another submission" };
+      }
+    }
     if (workspaceId !== null) {
       const member = Number.isInteger(workspaceId) && workspaceId > 0 && workspaceId <= 2147483647
         ? await tx.workspaceMember.findUnique({
@@ -47,15 +79,27 @@ router.post("/support/tickets", requireAccount, async (req, res) => {
           select: { userId: true },
         })
         : null;
-      if (!member) return { status: 400, error: "Choose one of your own workspaces, or none" };
+      if (!member) return { status: 400, code: "INVALID_TICKET_WORKSPACE", error: "Choose one of your own workspaces, or none" };
     }
     const ticket = await tx.supportTicket.create({
-      data: { requesterId: actor.id, subject, description, issueType, severity, workspaceId },
+      data: {
+        requesterId: actor.id, subject, description, issueType, severity, workspaceId,
+        ...(direct && {
+          directRequestKey, escalatedToRole: "ADMIN", escalationNote: note,
+          escalatedById: actor.id, escalatedAt: new Date(),
+        }),
+      },
     });
     return { ticket };
   });
-  return sendTicket(res, result, 201);
-});
+  if (direct && !result.error && !result.replay) {
+    logSecurity(req, res, {
+      event_type: "TICKET_ESCALATED", action: "OPERATOR_DIRECT_ESCALATION",
+      metadata: { ticket_id: result.ticket.id, to_role: "ADMIN" },
+    });
+  }
+  return sendTicket(res, result, result.replay ? 200 : 201);
+}
 
 router.get("/support/tickets/:ticketId", requireAccount, async (req, res) => {
   const id = positiveId(req.params.ticketId);
@@ -64,7 +108,7 @@ router.get("/support/tickets/:ticketId", requireAccount, async (req, res) => {
     where: { id, requesterId: res.locals.account.id },
   });
   if (!ticket) return res.status(404).json({ error: "Ticket not found" });
-  return res.json({ ticket });
+  return sendTicket(res, { ticket });
 });
 // <---- Personal Support Tickets END ---->
 
@@ -83,35 +127,45 @@ async function listTickets(req, res, where) {
     include: { workspace: { select: { id: true, name: true } } },
   });
   const page = tickets.slice(0, take);
-  return res.json({ tickets: page, nextBeforeId: tickets.length > take ? page.at(-1).id : null });
+  return res.json({ tickets: page.map(publicTicket), nextBeforeId: tickets.length > take ? page.at(-1).id : null });
 }
 
 router.get("/support/tickets", requireAccount, (req, res) =>
   listTickets(req, res, { requesterId: res.locals.account.id }));
 
 router.get("/support/queue", requireAccount, requireSupport, (req, res) =>
-  listTickets(req, res, {}));
+  listTickets(req, res, { escalatedToRole: null }));
 
-function sendTicket(res, result, successStatus = 200) {
-  if (result.error) return res.status(result.status).json({ error: result.error, code: result.code });
-  return res.status(successStatus).json({ ticket: result.ticket });
+function publicTicket({ directRequestKey, ...ticket }) {
+  return ticket;
 }
 
-function changeTicket(req, res, id, roles, update, receiving = false) {
+function sendTicket(res, result, successStatus = 200) {
+  if (result.error) {
+    return res.status(result.status).json({
+      error: result.error, code: result.code, correlationId: res.locals.correlationId,
+    });
+  }
+  return res.status(successStatus).json({ ticket: publicTicket(result.ticket) });
+}
+
+function changeTicket(req, res, id, requiredRole, update) {
+  const resolvingEscalation = requiredRole === "ADMIN";
   return lifecycleTransaction(async (tx) => {
     const actor = await currentActor(tx, req, res);
     if (!actor) return { status: 401, error: "Sign-in required" };
-    if (!roles.includes(actor.internalRole)) return { status: 403, error: "Active support access required" };
+    if (actor.internalRole !== requiredRole) return { status: 403, error: "Internal role access required" };
     await tx.$queryRaw`SELECT support_ticket_id FROM support_ticket WHERE support_ticket_id = ${id} FOR UPDATE`;
     const ticket = await tx.supportTicket.findUnique({ where: { id } });
-    if (!ticket || (receiving && actor.internalRole !== ticket.escalatedToRole)) {
+    if (!ticket || (resolvingEscalation && ticket.escalatedToRole !== "ADMIN")
+      || (!resolvingEscalation && ticket.directRequestKey !== null)) {
       return { status: 404, error: "Ticket not found" };
     }
     if (ticket.status === "RESOLVED") {
       return { status: 409, code: "TICKET_RESOLVED", error: "Ticket is already resolved" };
     }
-    if (!receiving && ticket.escalatedToRole) {
-      return { status: 409, code: "TICKET_ESCALATED", error: `Ticket was escalated to ${roleLabel(ticket.escalatedToRole)}` };
+    if (!resolvingEscalation && ticket.escalatedToRole) {
+      return { status: 409, code: "TICKET_ESCALATED", error: "Ticket is already escalated" };
     }
     const data = await update(tx, actor, ticket);
     if (data.error) return data;
@@ -125,7 +179,7 @@ router.patch("/support/queue/:ticketId/assignment", requireAccount, requireSuppo
   if (!id || !Number.isInteger(assigneeId) || assigneeId < 1 || assigneeId > 2147483647) {
     return res.status(400).json({ error: "Provide valid ticket and assignee IDs" });
   }
-  const result = await changeTicket(req, res, id, ["SUPPORT"], async (tx) => {
+  const result = await changeTicket(req, res, id, "SUPPORT", async (tx) => {
     const assignee = await tx.user.findFirst({
       where: { id: assigneeId, internalRole: "SUPPORT", accountStatus: "ACTIVE" },
       select: { id: true },
@@ -140,30 +194,22 @@ router.patch("/support/queue/:ticketId/resolution", requireAccount, requireSuppo
   const id = positiveId(req.params.ticketId);
   const resolution = boundedText(req.body?.resolution, 4000);
   if (!id || !resolution) return res.status(400).json({ error: "Provide a valid ticket ID and resolution" });
-  const result = await changeTicket(req, res, id, ["SUPPORT"], () =>
+  const result = await changeTicket(req, res, id, "SUPPORT", () =>
     ({ resolution, status: "RESOLVED", resolvedAt: new Date() }));
   return sendTicket(res, result);
 });
 // <---- Internal Support Queue END ---->
 
 // <---- Ticket Escalation START ---->
-// Created date: 20261207
-// SRS FR-8.2, FR-8.8, UC-07 step 4: support staff hand a verified incident to
-// another internal role with evidence. The receiving role acts on it; the
-// escalation gives the support account no extra permission.
-const escalationRoles = ["ADMIN", "OPERATOR"];
-function roleLabel(role) {
-  return { ADMIN: "System Administrators", OPERATOR: "Platform Operators" }[role] ?? role;
-}
-
 router.patch("/support/queue/:ticketId/escalation", requireAccount, requireSupport, async (req, res) => {
   const id = positiveId(req.params.ticketId);
   const { toRole } = req.body ?? {};
   const note = boundedText(req.body?.note, 2000);
-  if (!id || !escalationRoles.includes(toRole) || !note) {
-    return res.status(400).json({ error: "Choose System Administrators or Platform Operators and describe the evidence (up to 2000 characters)" });
+  if (!id || toRole !== "ADMIN" || !note) {
+    return sendTicket(res, { status: 400, code: "INVALID_SUPPORT_ESCALATION",
+      error: "Choose System Administrators and describe the evidence (up to 2000 characters)" });
   }
-  const result = await changeTicket(req, res, id, ["SUPPORT"], (_tx, actor) =>
+  const result = await changeTicket(req, res, id, "SUPPORT", (_tx, actor) =>
     ({ escalatedToRole: toRole, escalationNote: note, escalatedById: actor.id, escalatedAt: new Date() }));
   if (result.error) return sendTicket(res, result);
   logSecurity(req, res, {
@@ -174,39 +220,15 @@ router.patch("/support/queue/:ticketId/escalation", requireAccount, requireSuppo
   return sendTicket(res, result);
 });
 
-// The receiving role's queue: tickets escalated to the caller's own role only.
-router.get("/support/escalations", requireAccount, requireInternalRole(...escalationRoles), (req, res) =>
-  listTickets(req, res, { escalatedToRole: res.locals.account.internalRole }));
+router.get("/support/escalations", requireAccount, requireInternalRole("ADMIN"), (req, res) =>
+  listTickets(req, res, { escalatedToRole: "ADMIN" }));
 
-router.patch("/support/escalations/:ticketId/escalation", requireAccount, requireInternalRole("OPERATOR"), async (req, res) => {
-  const id = positiveId(req.params.ticketId);
-  const note = boundedText(req.body?.note, 2000);
-  if (!id || !note || req.body?.toRole !== "ADMIN") {
-    return res.status(400).json({ code: "INVALID_OPERATOR_HANDOFF",
-      error: "Choose System Administrators and provide a handoff note of up to 2000 characters." });
-  }
-  const result = await changeTicket(req, res, id, ["OPERATOR"], (_tx, actor, ticket) => {
-    if (ticket.requesterId === actor.id) {
-      return { status: 403, code: "TICKET_SELF_ESCALATION_FORBIDDEN", error: "Another operator must handle your ticket." };
-    }
-    return { escalatedToRole: "ADMIN", operatorHandoffNote: note, operatorHandoffById: actor.id,
-      operatorHandoffAt: new Date() };
-  }, true);
-  if (!result.error) {
-    logSecurity(req, res, {
-      event_type: "TICKET_ESCALATED", action: "OPERATOR_HANDOFF",
-      metadata: { ticket_id: id, from_role: "OPERATOR", to_role: "ADMIN" },
-    });
-  }
-  return sendTicket(res, result);
-});
-
-router.patch("/support/escalations/:ticketId/resolution", requireAccount, requireInternalRole(...escalationRoles), async (req, res) => {
+router.patch("/support/escalations/:ticketId/resolution", requireAccount, requireInternalRole("ADMIN"), async (req, res) => {
   const id = positiveId(req.params.ticketId);
   const resolution = boundedText(req.body?.resolution, 4000);
   if (!id || !resolution) return res.status(400).json({ error: "Provide a valid ticket ID and resolution" });
-  const result = await changeTicket(req, res, id, escalationRoles, () =>
-    ({ resolution, status: "RESOLVED", resolvedAt: new Date() }), true);
+  const result = await changeTicket(req, res, id, "ADMIN", () =>
+    ({ resolution, status: "RESOLVED", resolvedAt: new Date() }));
   if (!result.error) {
     logSecurity(req, res, { event_type: "ESCALATION_RESOLVED", action: "RESOLVE_ESCALATION", metadata: { ticket_id: id } });
   }

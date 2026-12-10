@@ -1,0 +1,17 @@
+MongoDB logging is off (MONGODB_URI is not set).
+▶ D-06 direct API lifecycle against disposable PostgreSQL
+  ✔ scope, exact completion, repeated/concurrent reviews and same-result restart (492.4051ms)
+  ✔ reassignment preserves the old row, cancellation repeats, assignee history stays scoped (145.4988ms)
+  ✔ review versus reassign and cancel keeps exactly one terminal outcome per assignment (125.099ms)
+  ✔ archive race freezes open work, restore resumes it, removal cancels it (243.1738ms)
+  ✔ eligible workspace role change keeps work, platform role and closure retire it (240.2629ms)
+  ✔ ownership transfer and competing assignment preserve workspace scope and history (175.6109ms)
+✔ D-06 direct API lifecycle against disposable PostgreSQL (2968.2018ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3345.6154

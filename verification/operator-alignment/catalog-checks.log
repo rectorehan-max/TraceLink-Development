@@ -1,0 +1,18 @@
+PASS ledger and 16 application tables
+PASS partial unique OPEN assignment
+PASS assignment state check
+PASS exact assignment completion identity
+PASS cache scope/fingerprint uniqueness
+PASS workspace batch RESTRICT and support SET NULL
+PASS session and reset token user CASCADE
+PASS result review and assignment CASCADE
+PASS support role/status index
+PASS all four member permissions present
+PASS Direct request uniqueness
+PASS Admin-only unresolved escalation
+PASS Direct escalation invariants
+PASS Legacy system audit invariants
+PASS Owner assignment cancellation reason
+PASS Required invitation email binding
+PASS Operator handoff audit identity
+PASS Operator handoff state constraint

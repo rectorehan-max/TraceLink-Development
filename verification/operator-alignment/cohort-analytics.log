@@ -1,0 +1,84 @@
+(node:22216) Warning: Accessing non-existent property 'scanQueue' of module exports inside circular dependency
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:22216) Warning: Accessing non-existent property 'hasScanWorker' of module exports inside circular dependency
+▶ D-10 scoped cohort parity, permissions and loopback benchmark
+  ✔ scope and archive, sparse coverage, latest identities, invalid and missing IDs (177.3268ms)
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":1,"mode":"full","requestsPerLoad":15,"bytesPerLoad":281728,"elapsedMs":[67.53],"databaseMsTotal":45.752,"databaseLogEntries":335}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":1,"mode":"per-job","requestsPerLoad":15,"bytesPerLoad":25921,"elapsedMs":[72.63],"databaseMsTotal":58.125,"databaseLogEntries":336}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":1,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":26192,"elapsedMs":[46.45],"databaseMsTotal":18.716,"databaseLogEntries":32}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":2,"mode":"per-job","requestsPerLoad":15,"bytesPerLoad":25921,"elapsedMs":[62.81],"databaseMsTotal":38.243,"databaseLogEntries":335}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":2,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":26192,"elapsedMs":[53.54],"databaseMsTotal":21.141,"databaseLogEntries":32}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":2,"mode":"full","requestsPerLoad":15,"bytesPerLoad":281728,"elapsedMs":[72.57],"databaseMsTotal":36.517,"databaseLogEntries":335}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":3,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":26192,"elapsedMs":[43.71],"databaseMsTotal":15.87,"databaseLogEntries":32}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":3,"mode":"full","requestsPerLoad":15,"bytesPerLoad":281728,"elapsedMs":[65.25],"databaseMsTotal":39.558,"databaseLogEntries":335}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":3,"mode":"per-job","requestsPerLoad":15,"bytesPerLoad":25921,"elapsedMs":[63.32],"databaseMsTotal":35.943,"databaseLogEntries":335}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":4,"mode":"full","requestsPerLoad":15,"bytesPerLoad":281728,"elapsedMs":[60.27],"databaseMsTotal":36.622,"databaseLogEntries":335}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":4,"mode":"per-job","requestsPerLoad":15,"bytesPerLoad":25921,"elapsedMs":[62.87],"databaseMsTotal":39.237,"databaseLogEntries":335}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":4,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":26192,"elapsedMs":[59.71],"databaseMsTotal":17.452,"databaseLogEntries":32}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":5,"mode":"per-job","requestsPerLoad":15,"bytesPerLoad":25921,"elapsedMs":[73.5],"databaseMsTotal":37.895,"databaseLogEntries":335}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":5,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":26192,"elapsedMs":[36.12],"databaseMsTotal":15.18,"databaseLogEntries":26}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":1,"round":5,"mode":"full","requestsPerLoad":15,"bytesPerLoad":281728,"elapsedMs":[68.57],"databaseMsTotal":40.821,"databaseLogEntries":335}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":1,"mode":"full","requestsPerLoad":15,"bytesPerLoad":281728,"elapsedMs":[194.75,204.06,211.05],"databaseMsTotal":119.485,"databaseLogEntries":1005}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":1,"mode":"per-job","requestsPerLoad":15,"bytesPerLoad":25921,"elapsedMs":[156.37,145.79,161.54],"databaseMsTotal":115.283,"databaseLogEntries":1005}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":1,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":26192,"elapsedMs":[34.32,34.84,40.39],"databaseMsTotal":44.008,"databaseLogEntries":83}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":2,"mode":"per-job","requestsPerLoad":15,"bytesPerLoad":25921,"elapsedMs":[166.28,145.42,169.5],"databaseMsTotal":120.971,"databaseLogEntries":1005}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":2,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":26192,"elapsedMs":[34.59,33.92,35.76],"databaseMsTotal":33.662,"databaseLogEntries":78}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":2,"mode":"full","requestsPerLoad":15,"bytesPerLoad":281728,"elapsedMs":[161.4,142.51,156.16],"databaseMsTotal":110.799,"databaseLogEntries":1005}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":3,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":26192,"elapsedMs":[42.17,44.51,63.82],"databaseMsTotal":55.672,"databaseLogEntries":84}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":3,"mode":"full","requestsPerLoad":15,"bytesPerLoad":281728,"elapsedMs":[167.09,179.16,188.57],"databaseMsTotal":119.021,"databaseLogEntries":1005}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":3,"mode":"per-job","requestsPerLoad":15,"bytesPerLoad":25921,"elapsedMs":[158.58,163.45,165.93],"databaseMsTotal":115.489,"databaseLogEntries":1005}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":4,"mode":"full","requestsPerLoad":15,"bytesPerLoad":281728,"elapsedMs":[120.96,163.56,142.7],"databaseMsTotal":108.684,"databaseLogEntries":1008}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":4,"mode":"per-job","requestsPerLoad":15,"bytesPerLoad":25921,"elapsedMs":[144.13,147.93,150.15],"databaseMsTotal":108.536,"databaseLogEntries":1005}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":4,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":26192,"elapsedMs":[36.32,36.65,35.04],"databaseMsTotal":29.935,"databaseLogEntries":78}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":5,"mode":"per-job","requestsPerLoad":15,"bytesPerLoad":25921,"elapsedMs":[136.62,128.76,134.51],"databaseMsTotal":112.493,"databaseLogEntries":1005}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":5,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":26192,"elapsedMs":[32.52,32.63,33.03],"databaseMsTotal":26.83,"databaseLogEntries":78}
+BENCH {"size":25,"density":"sparse","jobs":14,"checked":322,"concurrency":3,"round":5,"mode":"full","requestsPerLoad":15,"bytesPerLoad":281728,"elapsedMs":[140.11,122.49,144.39],"databaseMsTotal":109.189,"databaseLogEntries":1005}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":1,"mode":"full","requestsPerLoad":16,"bytesPerLoad":3101153,"elapsedMs":[196.92],"databaseMsTotal":141.74,"databaseLogEntries":358}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":1,"mode":"per-job","requestsPerLoad":16,"bytesPerLoad":12396,"elapsedMs":[178.07],"databaseMsTotal":333.999,"databaseLogEntries":358}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":1,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":12684,"elapsedMs":[92.02],"databaseMsTotal":72.216,"databaseLogEntries":28}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":2,"mode":"per-job","requestsPerLoad":16,"bytesPerLoad":12396,"elapsedMs":[186.29],"databaseMsTotal":386.224,"databaseLogEntries":358}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":2,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":12684,"elapsedMs":[93],"databaseMsTotal":58.221,"databaseLogEntries":29}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":2,"mode":"full","requestsPerLoad":16,"bytesPerLoad":3101153,"elapsedMs":[194.95],"databaseMsTotal":142.381,"databaseLogEntries":358}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":3,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":12684,"elapsedMs":[68.75],"databaseMsTotal":41.472,"databaseLogEntries":26}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":3,"mode":"full","requestsPerLoad":16,"bytesPerLoad":3101153,"elapsedMs":[178.99],"databaseMsTotal":139.55,"databaseLogEntries":358}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":3,"mode":"per-job","requestsPerLoad":16,"bytesPerLoad":12396,"elapsedMs":[152.51],"databaseMsTotal":144.261,"databaseLogEntries":358}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":4,"mode":"full","requestsPerLoad":16,"bytesPerLoad":3101153,"elapsedMs":[183.22],"databaseMsTotal":141.952,"databaseLogEntries":358}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":4,"mode":"per-job","requestsPerLoad":16,"bytesPerLoad":12396,"elapsedMs":[143.73],"databaseMsTotal":141.661,"databaseLogEntries":358}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":4,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":12684,"elapsedMs":[68.78],"databaseMsTotal":43.278,"databaseLogEntries":28}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":5,"mode":"per-job","requestsPerLoad":16,"bytesPerLoad":12396,"elapsedMs":[135.6],"databaseMsTotal":142.197,"databaseLogEntries":358}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":5,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":12684,"elapsedMs":[66.59],"databaseMsTotal":44.251,"databaseLogEntries":28}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":1,"round":5,"mode":"full","requestsPerLoad":16,"bytesPerLoad":3101153,"elapsedMs":[201.32],"databaseMsTotal":143.977,"databaseLogEntries":358}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":1,"mode":"full","requestsPerLoad":16,"bytesPerLoad":3101153,"elapsedMs":[398.94,562.59,584.55],"databaseMsTotal":464.455,"databaseLogEntries":1074}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":1,"mode":"per-job","requestsPerLoad":16,"bytesPerLoad":12396,"elapsedMs":[338.69,413.56,420.24],"databaseMsTotal":455.156,"databaseLogEntries":1074}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":1,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":12684,"elapsedMs":[73.34,79.13,80.51],"databaseMsTotal":168.847,"databaseLogEntries":78}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":2,"mode":"per-job","requestsPerLoad":16,"bytesPerLoad":12396,"elapsedMs":[380.08,434.45,437.69],"databaseMsTotal":473.987,"databaseLogEntries":1074}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":2,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":12684,"elapsedMs":[85.81,85.04,78.5],"databaseMsTotal":186.451,"databaseLogEntries":80}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":2,"mode":"full","requestsPerLoad":16,"bytesPerLoad":3101153,"elapsedMs":[551.22,577.72,438.73],"databaseMsTotal":444.635,"databaseLogEntries":1074}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":3,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":12684,"elapsedMs":[77.59,88.06,87.4],"databaseMsTotal":173.941,"databaseLogEntries":80}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":3,"mode":"full","requestsPerLoad":16,"bytesPerLoad":3101153,"elapsedMs":[544.81,429,582.71],"databaseMsTotal":455.941,"databaseLogEntries":1074}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":3,"mode":"per-job","requestsPerLoad":16,"bytesPerLoad":12396,"elapsedMs":[406.87,488.18,447.07],"databaseMsTotal":484.24,"databaseLogEntries":1074}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":4,"mode":"full","requestsPerLoad":16,"bytesPerLoad":3101153,"elapsedMs":[579.32,445.33,552.6],"databaseMsTotal":442.827,"databaseLogEntries":1074}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":4,"mode":"per-job","requestsPerLoad":16,"bytesPerLoad":12396,"elapsedMs":[432.34,477.05,478.85],"databaseMsTotal":517.042,"databaseLogEntries":1074}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":4,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":12684,"elapsedMs":[112.86,117.09,120.39],"databaseMsTotal":247.543,"databaseLogEntries":78}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":5,"mode":"per-job","requestsPerLoad":16,"bytesPerLoad":12396,"elapsedMs":[312.7,435.68,433.41],"databaseMsTotal":460.01,"databaseLogEntries":1074}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":5,"mode":"cohort","requestsPerLoad":2,"bytesPerLoad":12684,"elapsedMs":[77.52,77.56,76.66],"databaseMsTotal":154.946,"databaseLogEntries":79}
+BENCH {"size":250,"density":"dense","jobs":15,"checked":3720,"concurrency":3,"round":5,"mode":"full","requestsPerLoad":16,"bytesPerLoad":3101153,"elapsedMs":[522.5,407.06,553.74],"databaseMsTotal":432.93,"databaseLogEntries":1079}
+  ✔ compare full results, D-08 and D-10 over matched cohorts (15375.3754ms)
+LOCK {"round":1,"enteredMs":[2.6,39.53,72.03]}
+LOCK {"round":2,"enteredMs":[1.16,32.19,64.34]}
+LOCK {"round":3,"enteredMs":[1.16,31.94,63.95]}
+LOCK {"round":4,"enteredMs":[1.18,32.3,64.01]}
+LOCK {"round":5,"enteredMs":[1.18,31.82,63.45]}
+  ✔ shared lifecycle lock serializes independent callbacks (488.5901ms)
+CACHE {"hours":"0.08333333333333333","expiryMs":300000,"observed":[1,0,0,0]}
+CACHE {"hours":"default","expiryMs":604800000,"observed":[1,1,1,0]}
+✔ D-10 scoped cohort parity, permissions and loopback benchmark (17778.952ms)
+✔ cache freshness boundary with controlled time and the real cache predicates (9.8375ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 18210.239

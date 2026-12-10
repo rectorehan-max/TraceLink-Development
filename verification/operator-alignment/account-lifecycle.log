@@ -1,0 +1,12 @@
+(node:3632) Warning: Accessing non-existent property 'hasScanWorker' of module exports inside circular dependency
+(Use `node --trace-warnings ...` to show where the warning was created)
+MongoDB logging is off (MONGODB_URI is not set).
+✔ account lifecycle against disposable PostgreSQL (3190.7552ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3561.6268

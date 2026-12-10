@@ -1,0 +1,83 @@
+Prisma schema loaded from prisma\schema.prisma
+Datasource "db": PostgreSQL database "tracelink_d03_test_1796871122", schema "public" at "127.0.0.1:55462"
+
+24 migrations found in prisma/migrations
+
+Applying migration `20261111025434_init`
+Applying migration `20261118000000_add_page_analysis`
+Applying migration `20261119000000_add_ai_evaluation`
+Applying migration `20261122000000_add_manual_review`
+Applying migration `20261122001000_add_account_session`
+Applying migration `20261122002000_add_workspaces`
+Applying migration `20261122003000_scope_batches_to_workspaces`
+Applying migration `20261122004000_add_review_assignments`
+Applying migration `20261122005000_add_support_tickets`
+Applying migration `20261122006000_add_batch_target_keyword`
+Applying migration `20261122007000_link_scan_job_retries`
+Applying migration `20261122008000_add_scan_cache_marker`
+Applying migration `20261122009000_add_workspace_invites`
+Applying migration `20261124000000_extend_internal_roles`
+Applying migration `20261203103436_add_cache_record`
+Applying migration `20261207000000_srs_account_workspace_operations`
+Applying migration `20261207010000_support_ticket_details`
+Applying migration `20261208010000_account_lifecycle_indexes`
+Applying migration `20261208030000_selective_revalidation`
+Applying migration `20261208060000_review_assignment_lifecycle`
+Applying migration `20261209070000_workspace_permissions`
+Applying migration `20261209190000_owner_assignment_reason`
+Applying migration `20261209190100_test5_corrections`
+Applying migration `20261210100000_operator_escalation_alignment`
+
+The following migration(s) have been applied:
+
+migrations/
+  └─ 20261111025434_init/
+    └─ migration.sql
+  └─ 20261118000000_add_page_analysis/
+    └─ migration.sql
+  └─ 20261119000000_add_ai_evaluation/
+    └─ migration.sql
+  └─ 20261122000000_add_manual_review/
+    └─ migration.sql
+  └─ 20261122001000_add_account_session/
+    └─ migration.sql
+  └─ 20261122002000_add_workspaces/
+    └─ migration.sql
+  └─ 20261122003000_scope_batches_to_workspaces/
+    └─ migration.sql
+  └─ 20261122004000_add_review_assignments/
+    └─ migration.sql
+  └─ 20261122005000_add_support_tickets/
+    └─ migration.sql
+  └─ 20261122006000_add_batch_target_keyword/
+    └─ migration.sql
+  └─ 20261122007000_link_scan_job_retries/
+    └─ migration.sql
+  └─ 20261122008000_add_scan_cache_marker/
+    └─ migration.sql
+  └─ 20261122009000_add_workspace_invites/
+    └─ migration.sql
+  └─ 20261124000000_extend_internal_roles/
+    └─ migration.sql
+  └─ 20261203103436_add_cache_record/
+    └─ migration.sql
+  └─ 20261207000000_srs_account_workspace_operations/
+    └─ migration.sql
+  └─ 20261207010000_support_ticket_details/
+    └─ migration.sql
+  └─ 20261208010000_account_lifecycle_indexes/
+    └─ migration.sql
+  └─ 20261208030000_selective_revalidation/
+    └─ migration.sql
+  └─ 20261208060000_review_assignment_lifecycle/
+    └─ migration.sql
+  └─ 20261209070000_workspace_permissions/
+    └─ migration.sql
+  └─ 20261209190000_owner_assignment_reason/
+    └─ migration.sql
+  └─ 20261209190100_test5_corrections/
+    └─ migration.sql
+  └─ 20261210100000_operator_escalation_alignment/
+    └─ migration.sql
+      
+All migrations have been successfully applied.
