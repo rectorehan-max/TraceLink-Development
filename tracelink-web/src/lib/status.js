@@ -21,6 +21,9 @@ export const STATUS_META = {
   INVALID: { label: "Invalid URL", tone: "neutral" },
   DUPLICATE: { label: "Duplicate", tone: "neutral" },
   PENDING: { label: "Waiting", tone: "pending" },
+  // D-05: a selective re-check job only scans the URLs it selected; the other
+  // rows of the file appear with this status.
+  NOT_SELECTED: { label: "Not re-checked", tone: "neutral" },
 };
 
 export const STATUS_ORDER = Object.keys(STATUS_META);
@@ -69,6 +72,15 @@ export const TICKET_ISSUE_TYPES = {
   DATA_PRIVACY: "Data or privacy request",
   OTHER: "Something else",
 };
+// ADR 084: categories accepted for an Operator's direct escalation.
+export const TECHNICAL_INCIDENT_TYPES = {
+  TECHNICAL_INCIDENT: "Technical incident (platform or worker)",
+  SCAN_PROBLEM: "Scan problem",
+  RESULTS_REPORTS: "Results or reports",
+};
+export function ticketIssueLabel(type) {
+  return TICKET_ISSUE_TYPES[type] ?? (type === "TECHNICAL_INCIDENT" ? "Technical incident" : "Something else");
+}
 export const TICKET_SEVERITIES = {
   LOW: { label: "Low", tone: "neutral" },
   MEDIUM: { label: "Medium", tone: "pending" },

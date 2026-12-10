@@ -19,7 +19,7 @@ import PageHeader from "../components/PageHeader";
 import ResultDrawer from "../components/ResultDrawer";
 import RouteTrace from "../components/RouteTrace";
 import StatusBadge from "../components/StatusBadge";
-import { downloadJobExport, getJobResults, retryJob } from "../services/api";
+import { downloadJobExport, getJobResults, getRevalidationPreview, retryJob, revalidateJob } from "../services/api";
 import {
   FINDING_LABELS,
   FINDING_OPTIONS,
@@ -104,6 +104,90 @@ function formatDate(value, format = dateTimeFormat) {
   return value ? format.format(new Date(value)) : "—";
 }
 
+// D-05: why a selective re-check can't start right now, from the preview.
+function recheckBlocker(preview) {
+  if (preview.workspaceArchived) return "This workspace is archived, so its scans can't be re-checked.";
+  if (preview.permissionCode === "WORKSPACE_OWNER_DELEGATION_REQUIRED") {
+    return "As this workspace's owner, you leave re-checks to its admins and members.";
+  }
+  if (preview.permissionDisabled) return "The workspace owner has turned off re-checking for members.";
+  if (preview.personalOwnerInactive) return "The person who uploaded this file no longer has an active account.";
+  if (preview.batchActive) return "Another scan of this file is running. Wait for it to finish.";
+  if (preview.scopeOverlap) return "An active scan already covers some of these URLs.";
+  if (preview.retryLimitReached) return "This job is already a re-check of a re-check, the most TraceLink allows.";
+  if (!preview.eligibleUrlIds.length) return "Every URL is still fresh, so there's nothing to re-check.";
+  return "";
+}
+
+// Shows what a re-check of a finished job would scan, and starts it. The page
+// loads the preview once (it also tells the page whether you own the workspace).
+function RecheckPanel({ jobId, preview, onOpenJob }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  if (!preview) return null;
+
+  async function start() {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await revalidateJob(jobId);
+      onOpenJob(next.jobId);
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  const eligible = preview.eligibleUrlIds.length;
+  const fresh = preview.freshUrlIds.length;
+  const blocker = recheckBlocker(preview);
+
+  // Post-D10: owners monitor; re-checks are delegated, so no button for them.
+  if (preview.permissionCode === "WORKSPACE_OWNER_DELEGATION_REQUIRED") {
+    return (
+      <div className="recheck" role="note">
+        <p className="muted">
+          {eligible > 0
+            ? `${eligible === 1 ? "1 link qualifies" : `${eligible} links qualify`} for a re-check. As this workspace's owner, you leave re-checks to its admins and members; you can assign links for review from each row's details.`
+            : "Every link is still fresh. As this workspace's owner, re-checks are left to its admins and members."}
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="recheck" role="group" aria-label="Re-check links">
+      <p className="muted">
+        {preview.retryJobId ? (
+          <>
+            This job was already re-checked as{" "}
+            <button type="button" className="link-button" onClick={() => onOpenJob(preview.retryJobId)}>
+              job {preview.retryJobId}
+            </button>
+            .
+          </>
+        ) : (
+          <>
+            A re-check scans only the {eligible === 1 ? "1 URL" : `${eligible} URLs`} that failed, didn't fit the
+            evaluation, or whose saved result is out of date
+            {fresh > 0 && `; ${fresh === 1 ? "1 URL is" : `${fresh} URLs are`} still fresh and reused as they are`}. It starts
+            a new job and leaves these results as they are.
+          </>
+        )}
+        {!preview.retryJobId && blocker && <span> {blocker}</span>}
+        {error && <span className="field-error"> {error}</span>}
+      </p>
+      {!preview.retryJobId && (
+        <button type="button" className="button button-secondary button-small" disabled={busy || Boolean(blocker)} onClick={start}>
+          <RotateCcw size={14} aria-hidden="true" />
+          {busy ? "Starting…" : "Re-check links"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 // App renders this page with key={jobId}, so opening another job starts from
 // fresh state instead of resetting it inside an effect.
 function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
@@ -128,6 +212,28 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
   const [exportError, setExportError] = useState("");
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState("");
+  // D-05 preview, loaded once the job has finished. Post-D10: its permissionCode
+  // WORKSPACE_OWNER_DELEGATION_REQUIRED means you own this scan's workspace, so
+  // retries, re-checks and reviews are delegated to its admins and members.
+  const [recheck, setRecheck] = useState({ key: null, preview: null });
+  const jobStatus = job?.status;
+  const finished = jobStatus === "COMPLETED" || jobStatus === "FAILED";
+  useEffect(() => {
+    if (!jobId || !finished) return undefined;
+    let cancelled = false;
+    getRevalidationPreview(jobId)
+      .then((data) => {
+        if (!cancelled) setRecheck({ key: `${jobId}:${jobStatus}`, preview: data });
+      })
+      .catch(() => {
+        // Optional: without a preview the re-check panel stays hidden.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId, jobStatus, finished]);
+  const recheckPreview = recheck.key === `${jobId}:${jobStatus}` ? recheck.preview : null;
+  const ownerView = recheckPreview?.permissionCode === "WORKSPACE_OWNER_DELEGATION_REQUIRED";
 
   useEffect(() => {
     const timeoutId = setTimeout(() => setSearchTerm(searchInput.trim()), 300);
@@ -285,6 +391,14 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
             </h2>
             <p className="job-sub">
               Job {job.jobId}, batch {job.batchId}, started {formatDate(job.startedAt)}
+              {job.retryOfJobId && (
+                <>
+                  {" · re-check of "}
+                  <button type="button" className="link-button" onClick={() => onOpenJob(job.retryOfJobId)}>
+                    job {job.retryOfJobId}
+                  </button>
+                </>
+              )}
             </p>
           </div>
           <div className="job-actions">
@@ -292,7 +406,7 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
               {isRunning && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
               {jobState.label}
             </span>
-            {job.status === "FAILED" && (
+            {job.status === "FAILED" && !ownerView && (
               <button type="button" className="button button-primary button-small" disabled={retrying} onClick={handleRetryJob}>
                 <RotateCcw size={14} aria-hidden="true" />
                 {retrying ? "Retrying…" : "Retry scan"}
@@ -303,7 +417,10 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
 
         {job.status === "FAILED" && (
           <p className="banner banner-error job-banner" role="status">
-            This scan stopped before finishing. Retrying starts a new job for the same file; these results stay as they are.
+            This scan stopped before finishing.{" "}
+            {ownerView
+              ? "As this workspace's owner, ask one of its admins or members to retry it."
+              : "Retrying starts a new job for the same file; these results stay as they are."}
             {retryError && <span> {retryError}</span>}
           </p>
         )}
@@ -312,6 +429,7 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
             The scan finished. {needsWork === 1 ? "1 URL needs" : `${needsWork} URLs need`} attention; that's a result, not a failure.
           </p>
         )}
+        {job.status === "COMPLETED" && <RecheckPanel jobId={job.jobId} preview={recheckPreview} onOpenJob={onOpenJob} />}
 
         <div className="progress">
           <div className="progress-meta">
@@ -559,6 +677,8 @@ function ScanResults({ jobId, workspaces, onOpenJob, onNewScan }) {
           resultId={openResult}
           workspaces={workspaces}
           onClose={closeDrawer}
+          onOpenJob={onOpenJob}
+          ownerView={ownerView}
         />
       )}
     </div>
@@ -617,9 +737,9 @@ function LinkTable({ results, onOpen }) {
           <th scope="col">URL</th>
           <th scope="col">Status</th>
           <th scope="col" className="col-num">HTTP</th>
-          <th scope="col">Route</th>
+          <th scope="col" className="col-route">Route</th>
           <th scope="col" className="col-num">Time</th>
-          <th scope="col">Note</th>
+          <th scope="col" className="col-note">Note</th>
           <th scope="col">Checked</th>
           <th scope="col">
             <span className="sr-only">Details</span>
@@ -636,7 +756,13 @@ function LinkTable({ results, onOpen }) {
                 <UrlCell result={result} />
               </td>
               <td>
-                <StatusBadge status={result.status} />
+                {/* D-03: status is the effective one; show the automated result when a review changed it. */}
+                <span className="stacked">
+                  <StatusBadge status={result.effectiveStatus ?? result.status} />
+                  {result.originalStatus && result.originalStatus !== (result.effectiveStatus ?? result.status) && (
+                    <small className="muted">Reviewed · was {statusMeta(result.originalStatus).label}</small>
+                  )}
+                </span>
               </td>
               <td className="col-num">
                 <span className="code">{result.httpStatus ?? "—"}</span>

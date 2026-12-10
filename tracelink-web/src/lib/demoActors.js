@@ -4,7 +4,9 @@
 //
 // The password comes from tracelink-web/.env.development.local (git-ignored),
 // which Vite loads only in development, so production builds never show this.
-export const DEMO_PASSWORD = import.meta.env.VITE_DEMO_PASSWORD || "";
+// D-10 handover: demo sign-in exists only in development builds. In a
+// production build import.meta.env.DEV is false, so Vite drops the value.
+export const DEMO_PASSWORD = import.meta.env.DEV ? import.meta.env.VITE_DEMO_PASSWORD || "" : "";
 
 export const DEMO_ACTORS = [
   {

@@ -28,6 +28,7 @@ import ResetPassword from "./pages/ResetPassword";
 import {
   createBatch,
   getCurrentAccount,
+  clearLocalSession,
   hasSession,
   listWorkspaces,
   setUnauthorizedHandler,
@@ -177,6 +178,8 @@ function App() {
       <ResetPassword
         token={readResetToken(window.location.hash)}
         onDone={(notice) => {
+          // D-01: a successful reset revokes every session, so forget this one too.
+          if (notice) clearLocalSession();
           clearRoute();
           resetToSignedOut(notice);
         }}
@@ -199,8 +202,11 @@ function App() {
         return (
           <NewScan
             // Archived workspaces are read-only (SRS FR-2.6), so they can't take a new scan.
-            workspaces={workspaces.filter((workspace) => workspace.status !== "ARCHIVED")}
-            defaultWorkspace={activeWorkspace?.status === "ARCHIVED" ? null : activeWorkspace}
+            // D-07: also leave out workspaces where the owner turned off member scanning.
+            workspaces={workspaces.filter((workspace) => workspace.status !== "ARCHIVED" && workspace.capabilities?.submitScans !== false)}
+            defaultWorkspace={
+              activeWorkspace?.status === "ARCHIVED" || activeWorkspace?.capabilities?.submitScans === false ? null : activeWorkspace
+            }
             isScanning={isScanning}
             onPrepare={handlePrepare}
             onScanBatch={handleScanBatch}
@@ -209,7 +215,9 @@ function App() {
           />
         );
       case "history":
-        return <ScanHistory onOpenJob={openJob} onNewScan={() => goTo("new-scan")} onScanBatch={handleScanBatch} />;
+        return (
+          <ScanHistory onOpenJob={openJob} onNewScan={() => goTo("new-scan")} onScanBatch={handleScanBatch} workspaces={workspaces} />
+        );
       case "results":
         return (
           <ScanResults
@@ -235,6 +243,10 @@ function App() {
         );
       case "support":
         return <Support workspaces={workspaces} />;
+      case "report-incident":
+        return <Support key="report" workspaces={workspaces} mode="report" />;
+      case "my-tickets":
+        return <Support key="tickets" workspaces={workspaces} mode="tickets" />;
       case "support-queue":
         return <SupportQueue account={account} />;
       case "health":
@@ -266,7 +278,7 @@ function App() {
       case "integrity":
         return <Integrity />;
       case "escalations":
-        return <Escalations account={account} />;
+        return <Escalations />;
       case "logs":
         return <Logs />;
       case "fresh-links":

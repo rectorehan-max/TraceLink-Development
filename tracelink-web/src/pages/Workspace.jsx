@@ -7,7 +7,6 @@ import EmptyState from "../components/EmptyState";
 import PageHeader from "../components/PageHeader";
 import {
   acceptInvitation,
-  addWorkspaceMember,
   archiveWorkspace,
   createInvitation,
   createWorkspace,
@@ -19,6 +18,7 @@ import {
   transferWorkspace,
   updateWorkspace,
   updateWorkspaceMember,
+  updateWorkspacePermissions,
 } from "../services/api";
 import { WORKSPACE_ROLES } from "../lib/status";
 import { readInviteCode } from "../lib/route";
@@ -29,6 +29,15 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 // readable and names can't be confused with each other.
 const NAME_MIN = 3;
 const NAME_MAX = 60;
+
+// D-07 member permission flags (owner-editable). All default to on.
+const MEMBER_PERMISSIONS = [
+  { key: "memberCanSubmitScans", label: "Upload and start scans", hint: "Upload spreadsheets and start scans in this workspace." },
+  { key: "memberCanRefreshScans", label: "Retry and refresh scans", hint: "Retry failed scans, re-check links and mark links stale." },
+  { key: "memberCanReview", label: "Review results", hint: "Confirm or override results, and be assigned results to review." },
+  { key: "memberCanExport", label: "Export reports", hint: "Download CSV and XLSX reports, including from an archived workspace." },
+];
+const DEFAULT_MEMBER_PERMISSIONS = Object.fromEntries(MEMBER_PERMISSIONS.map((item) => [item.key, true]));
 
 function tidyName(value) {
   return value.trim().replace(/\s+/g, " ");
@@ -46,14 +55,11 @@ function workspaceNameError(value, workspaces) {
   return "";
 }
 
-function parseAccountId(value) {
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
-
 function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWorkspace, onRefresh }) {
+  // Post-D10: controls follow each workspace's capabilities from GET /workspaces.
   const ownedWorkspaces = workspaces.filter((workspace) => workspace.role === "OWNER");
-  const managedWorkspaces = workspaces.filter((workspace) => ["OWNER", "ADMIN"].includes(workspace.role));
+  const directoryWorkspaces = workspaces.filter((workspace) => workspace.capabilities?.viewMemberDirectory);
+  const inviteWorkspaces = workspaces.filter((workspace) => workspace.capabilities?.manageInvitations);
   const [rosterId, setRosterId] = useState("");
   const [settingsId, setSettingsId] = useState("");
 
@@ -74,7 +80,8 @@ function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWo
   return (
     <div className="page">
       <PageHeader title="Workspaces">
-        Share scans with your team. Everyone in a workspace can open and export the scans saved to it.
+        Share scans with your team. The owner runs the workspace and invites people by email; admins and members do the
+        scanning, re-checks and reviews it allows.
       </PageHeader>
 
       {loadError && (
@@ -103,9 +110,9 @@ function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWo
             onSelectWorkspace={onSelectWorkspace}
             onRefresh={onRefresh}
           />
-          <InvitationPanel ownedWorkspaces={ownedWorkspaces.filter((workspace) => workspace.status !== "ARCHIVED")} accountId={account.id} />
+          <InvitationPanel ownedWorkspaces={inviteWorkspaces} />
           <MemberRoster
-            managedWorkspaces={managedWorkspaces}
+            managedWorkspaces={directoryWorkspaces}
             accountId={account.id}
             workspaceId={rosterId}
             onWorkspaceChange={setRosterId}
@@ -125,17 +132,21 @@ function Workspace({ account, workspaces, loadError, activeWorkspace, onSelectWo
               <div>
                 <dt>Owner</dt>
                 <dd>
-                  Manages members and roles, edits the workspace's details, archives or deletes it, and can hand ownership to
-                  another member.
+                  Runs the workspace: invites and removes members, changes roles and member permissions, edits, archives,
+                  restores, deletes or hands it over. Monitors scans, results and reports and assigns reviews, but leaves the
+                  scanning, re-checks and reviews to admins and members.
                 </dd>
               </div>
               <div>
                 <dt>Admin</dt>
-                <dd>Uploads, opens and exports the workspace's scans. Views the member list and assigns results for review.</dd>
+                <dd>
+                  Does the work: uploads and starts scans, re-checks links, reviews results, receives and assigns reviews,
+                  exports and sees the member list.
+                </dd>
               </div>
               <div>
                 <dt>Member</dt>
-                <dd>Uploads, opens and exports the workspace's scans.</dd>
+                <dd>Opens the workspace's scans, and scans, re-checks, reviews or exports as far as the owner allows.</dd>
               </div>
             </dl>
           </section>
@@ -218,7 +229,7 @@ function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefre
           {caption} <span className="muted">({list.length})</span>
         </h3>
         <div className="table-scroll table-flush">
-          <table className="data-table">
+          <table className="data-table workspace-table">
             <thead>
               <tr>
                 <th scope="col">Name</th>
@@ -233,11 +244,11 @@ function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefre
             <tbody>
               {list.map((workspace) => {
                 const inUse = activeWorkspace?.id === workspace.id;
-                const manages = ["OWNER", "ADMIN"].includes(workspace.role);
+                const manages = Boolean(workspace.capabilities?.viewMemberDirectory);
                 const count = counts[String(workspace.id)];
                 return (
                   <tr key={workspace.id}>
-                    <td>
+                    <td className="col-workspace-name">
                       <strong>{workspace.name}</strong>
                       {workspace.status === "ARCHIVED" && <span className="pill tone-neutral workspace-archived">Archived</span>}
                       {(workspace.teamName || workspace.description) && (
@@ -262,9 +273,14 @@ function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefre
                           </button>
                         )}
                         {manages && (
-                          <button type="button" className="button button-ghost button-small" onClick={() => onManage(workspace.id)}>
+                          <button
+                            type="button"
+                            className="button button-ghost button-small"
+                            aria-label={`Manage members of ${workspace.name}`}
+                            onClick={() => onManage(workspace.id)}
+                          >
                             <Settings2 size={14} aria-hidden="true" />
-                            Manage members
+                            Members
                           </button>
                         )}
                         {inUse ? (
@@ -346,7 +362,7 @@ function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefre
       {workspaces.length === 0 ? (
         <div className="panel-body">
           <EmptyState icon={Users} title="You're not in a workspace yet">
-            Create one above, or give your account ID to a workspace owner so they can add you.
+            Create one above, or ask a workspace owner to invite your email address. You join once you accept.
           </EmptyState>
         </div>
       ) : (
@@ -360,17 +376,13 @@ function WorkspaceList({ workspaces, activeWorkspace, onSelectWorkspace, onRefre
 }
 
 // Member directory for owners and admins (GET /workspaces/:id/members).
-// Owners can also add members, change roles and remove members; admins only
-// view the roster. Members can't read the directory, so they see a note.
+// Post-D10: only the owner changes roles or removes members, and people join
+// only through an accepted email invitation (direct add returns 410).
 function MemberRoster({ managedWorkspaces, accountId, workspaceId, onWorkspaceChange }) {
   const workspaceFieldId = useId();
-  const accountFieldId = useId();
-  const roleFieldId = useId();
 
   const [roster, setRoster] = useState({ key: null, members: null, error: null });
   const [reload, setReload] = useState(0);
-  const [addId, setAddId] = useState("");
-  const [addRole, setAddRole] = useState("MEMBER");
   const [busy, setBusy] = useState("");
   const [confirmRemove, setConfirmRemove] = useState(null);
   const [message, setMessage] = useState(null);
@@ -378,7 +390,7 @@ function MemberRoster({ managedWorkspaces, accountId, workspaceId, onWorkspaceCh
   const selected =
     managedWorkspaces.find((workspace) => workspace.id === Number(workspaceId)) ?? managedWorkspaces[0] ?? null;
   const selectedId = selected?.id ?? null;
-  const isOwner = selected?.role === "OWNER";
+  const isOwner = Boolean(selected?.capabilities?.manageMembers);
   const rosterKey = selectedId ? `${selectedId}:${reload}` : null;
 
   useEffect(() => {
@@ -402,7 +414,7 @@ function MemberRoster({ managedWorkspaces, accountId, workspaceId, onWorkspaceCh
         <div className="panel-head">
           <div>
             <h2 id="members-heading">Members</h2>
-            <p>Workspace owners and admins can see who is in a workspace. Only the owner can add, change or remove members.</p>
+            <p>Workspace owners and admins can see who is in a workspace. Only the owner invites, changes or removes members.</p>
           </div>
         </div>
       </section>
@@ -421,11 +433,7 @@ function MemberRoster({ managedWorkspaces, accountId, workspaceId, onWorkspaceCh
     setBusy(`${action}:${targetId}`);
     setMessage(null);
     try {
-      if (action === "add") {
-        await addWorkspaceMember(selected.id, targetId, role);
-        setAddId("");
-        setMessage({ tone: "ok", text: `Added account ${targetId} to ${selected.name} as ${WORKSPACE_ROLES[role]}.` });
-      } else if (action === "update") {
+      if (action === "update") {
         await updateWorkspaceMember(selected.id, targetId, role);
         setMessage({ tone: "ok", text: `${nameOf(targetId)} is now ${WORKSPACE_ROLES[role]} in ${selected.name}.` });
       } else {
@@ -444,16 +452,6 @@ function MemberRoster({ managedWorkspaces, accountId, workspaceId, onWorkspaceCh
     }
   }
 
-  function handleAdd(event) {
-    event.preventDefault();
-    const targetId = parseAccountId(addId);
-    if (!targetId) {
-      setMessage({ tone: "error", text: "Enter the new member's account ID, a whole number such as 12." });
-      return;
-    }
-    run("add", targetId, addRole);
-  }
-
   return (
     <section className="panel" aria-labelledby="members-heading">
       <div className="panel-head">
@@ -461,8 +459,8 @@ function MemberRoster({ managedWorkspaces, accountId, workspaceId, onWorkspaceCh
           <h2 id="members-heading">Members</h2>
           <p>
             {isOwner
-              ? "Everyone in this workspace. You can change roles or remove members."
-              : "Everyone in this workspace. Only the owner can add, change or remove members."}
+              ? "Everyone in this workspace. You can change roles or remove members; new people join through an email invitation."
+              : "Everyone in this workspace. Only the owner invites, changes or removes members."}
           </p>
         </div>
         {managedWorkspaces.length > 1 && (
@@ -576,31 +574,11 @@ function MemberRoster({ managedWorkspaces, accountId, workspaceId, onWorkspaceCh
         </div>
       )}
 
-      {isOwner && (
-        <form className="inline-form roster-add" onSubmit={handleAdd} noValidate>
-          <div className="field">
-            <label htmlFor={accountFieldId}>Add by account ID</label>
-            <input
-              id={accountFieldId}
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              placeholder="e.g. 12"
-              value={addId}
-              onChange={(event) => setAddId(event.target.value.replace(/\D/g, ""))}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor={roleFieldId}>Role</label>
-            <select id={roleFieldId} value={addRole} onChange={(event) => setAddRole(event.target.value)}>
-              <option value="MEMBER">Member</option>
-              <option value="ADMIN">Admin</option>
-            </select>
-          </div>
-          <button type="submit" className="button button-primary" disabled={Boolean(busy)}>
-            {busy.startsWith("add:") ? "Adding…" : "Add member"}
-          </button>
-        </form>
+      {isOwner && selected.status === "ACTIVE" && (
+        <p className="panel-body muted roster-invite-hint">
+          To add someone, send an email invitation from <strong>Invite a member</strong>. They become a member once they
+          accept it.
+        </p>
       )}
 
       {message && (
@@ -717,6 +695,14 @@ function SettingsBody({ workspace, otherNames, accountId, isActive, onSelectWork
   const [confirmName, setConfirmName] = useState("");
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState(null);
+  // D-02 / D-08: restore and transfer are confirmed with the owner's password.
+  const restorePasswordId = useId();
+  const transferPasswordId = useId();
+  const [restorePassword, setRestorePassword] = useState("");
+  const [transferPassword, setTransferPassword] = useState("");
+  const [confirmingArchive, setConfirmingArchive] = useState(false);
+  const capabilities = workspace.capabilities ?? {};
+  const [perms, setPerms] = useState(() => ({ ...DEFAULT_MEMBER_PERMISSIONS, ...(workspace.memberPermissions ?? {}) }));
 
   useEffect(() => {
     let cancelled = false;
@@ -740,10 +726,37 @@ function SettingsBody({ workspace, otherNames, accountId, isActive, onSelectWork
       await onRefresh();
       setMessage({ tone: "ok", text: successText });
     } catch (err) {
-      setMessage({ tone: "error", text: err.message, action });
+      // D-07 / D-08: a stale view or a newly disabled permission means the
+      // workspace changed under us: reload it rather than retrying blindly.
+      if (err.code === "WORKSPACE_STATE_CHANGED" || err.code === "WORKSPACE_PERMISSION_DISABLED") {
+        await onRefresh();
+        setMessage({ tone: "error", text: `${err.message}. The workspace was reloaded; check it and try again.`, action });
+      } else {
+        setMessage({ tone: "error", text: err.message, action });
+      }
     } finally {
       setBusy("");
     }
+  }
+
+  function restore() {
+    if (!restorePassword) return setMessage({ tone: "error", text: "Enter your password to restore the workspace.", action: "status" });
+    const password = restorePassword;
+    setRestorePassword("");
+    // The exact archivedAt string the server sent (milliseconds and Z included).
+    return run("status", () => restoreWorkspace(workspace.id, { password, expectedArchivedAt: workspace.archivedAt }), "Workspace restored.");
+  }
+
+  function archive() {
+    setConfirmingArchive(false);
+    return run("status", () => archiveWorkspace(workspace.id), "Workspace archived. It's now read-only.");
+  }
+
+  function savePermissions() {
+    const current = { ...DEFAULT_MEMBER_PERMISSIONS, ...(workspace.memberPermissions ?? {}) };
+    const changes = Object.fromEntries(Object.entries(perms).filter(([key, value]) => current[key] !== value));
+    if (!Object.keys(changes).length) return setMessage({ tone: "error", text: "Change a permission first, then save.", action: "permissions" });
+    return run("permissions", () => updateWorkspacePermissions(workspace.id, changes), "Member permissions saved.");
   }
 
   function saveDetails(event) {
@@ -761,8 +774,10 @@ function SettingsBody({ workspace, otherNames, accountId, isActive, onSelectWork
   function transfer() {
     const member = members?.find((entry) => String(entry.userId) === newOwner);
     if (!member) return setMessage({ tone: "error", text: "Choose the member who becomes the owner.", action: "transfer" });
-    if (!window.confirm(`Make ${member.fullName} the owner of "${workspace.name}"? You'll stay in it as a member and lose owner controls.`)) return undefined;
-    return run("transfer", () => transferWorkspace(workspace.id, member.userId), `${member.fullName} now owns this workspace. Both of you were notified.`);
+    if (!transferPassword) return setMessage({ tone: "error", text: "Enter your password to confirm the transfer.", action: "transfer" });
+    const password = transferPassword;
+    setTransferPassword("");
+    return run("transfer", () => transferWorkspace(workspace.id, member.userId, password), `${member.fullName} now owns this workspace. Both of you were notified.`);
   }
 
   function remove() {
@@ -826,19 +841,85 @@ function SettingsBody({ workspace, otherNames, accountId, isActive, onSelectWork
             : "Archiving keeps every scan readable and exportable, but stops new scans, member changes and invitations. Pending invitations stop working."}
         </p>
         {message?.tone === "error" && note("status")}
-        <div>
-          {archived ? (
-            <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => run("status", () => restoreWorkspace(workspace.id), "Workspace restored.")}>
-              <ArchiveRestore size={15} aria-hidden="true" />
-              {busy === "status" ? "Restoring…" : "Restore workspace"}
-            </button>
+        {archived ? (
+          capabilities.restore === false ? (
+            <p className="field-hint">Only the owner can restore this workspace.</p>
           ) : (
-            <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => run("status", () => archiveWorkspace(workspace.id), "Workspace archived. It's now read-only.")}>
+            <div className="inline-form">
+              <div className="field field-grow">
+                <label htmlFor={restorePasswordId}>Your password</label>
+                <input
+                  id={restorePasswordId}
+                  type="password"
+                  autoComplete="current-password"
+                  maxLength={128}
+                  value={restorePassword}
+                  onChange={(event) => setRestorePassword(event.target.value)}
+                />
+              </div>
+              <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={restore}>
+                <ArchiveRestore size={15} aria-hidden="true" />
+                {busy === "status" ? "Restoring…" : "Restore workspace"}
+              </button>
+            </div>
+          )
+        ) : confirmingArchive ? (
+          <div className="confirm-row" role="group" aria-label="Confirm archive">
+            <p>Archive “{workspace.name}”? Members keep read access, but nobody can scan, review or invite until it's restored.</p>
+            <div className="button-row">
+              <button type="button" className="button button-primary" disabled={Boolean(busy)} onClick={archive}>
+                <Archive size={15} aria-hidden="true" />
+                {busy === "status" ? "Archiving…" : "Yes, archive it"}
+              </button>
+              <button type="button" className="button button-ghost" onClick={() => setConfirmingArchive(false)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => setConfirmingArchive(true)}>
               <Archive size={15} aria-hidden="true" />
-              {busy === "status" ? "Archiving…" : "Archive workspace"}
+              Archive workspace
             </button>
-          )}
-        </div>
+          </div>
+        )}
+      </div>
+
+      <div className="settings-block">
+        <h3 className="settings-title">Member permissions</h3>
+        <p className="muted">
+          What people with the Member role may do here. Owners and workspace admins can always do all of it. Changes apply at
+          once to every member.
+        </p>
+        <ul className="permission-list">
+          {MEMBER_PERMISSIONS.map((item) => (
+            <li key={item.key}>
+              <label className="permission-toggle">
+                <input
+                  type="checkbox"
+                  checked={Boolean(perms[item.key])}
+                  disabled={archived || !capabilities.editPermissions || Boolean(busy)}
+                  onChange={(event) => setPerms((current) => ({ ...current, [item.key]: event.target.checked }))}
+                />
+                <span>
+                  <strong>{item.label}</strong>
+                  <small className="muted">{item.hint}</small>
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+        {message?.tone === "error" && note("permissions")}
+        {archived ? (
+          <p className="field-hint">Restore the workspace to change member permissions.</p>
+        ) : (
+          <div>
+            <button type="button" className="button button-secondary" disabled={Boolean(busy) || !capabilities.editPermissions} onClick={savePermissions}>
+              {busy === "permissions" ? "Saving…" : "Save permissions"}
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="settings-block">
@@ -860,6 +941,17 @@ function SettingsBody({ workspace, otherNames, accountId, isActive, onSelectWork
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="field">
+              <label htmlFor={transferPasswordId}>Your password</label>
+              <input
+                id={transferPasswordId}
+                type="password"
+                autoComplete="current-password"
+                maxLength={128}
+                value={transferPassword}
+                onChange={(event) => setTransferPassword(event.target.value)}
+              />
             </div>
             <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={transfer}>
               <ArrowRightLeft size={15} aria-hidden="true" />
@@ -896,7 +988,7 @@ function SettingsBody({ workspace, otherNames, accountId, isActive, onSelectWork
 
 // Owners invite an existing account; the invitee pastes the code to join.
 // The API has no invitation list, so codes issued here are kept for this visit.
-function InvitationPanel({ ownedWorkspaces, accountId }) {
+function InvitationPanel({ ownedWorkspaces }) {
   const workspaceFieldId = useId();
   const inviteeFieldId = useId();
   const [workspaceId, setWorkspaceId] = useState("");
@@ -908,21 +1000,20 @@ function InvitationPanel({ ownedWorkspaces, accountId }) {
   if (ownedWorkspaces.length === 0) return null;
   const selected = ownedWorkspaces.find((w) => w.id === Number(workspaceId)) ?? ownedWorkspaces[0];
 
-  // SRS FR-2.2: invite by email; an account ID still works.
+  // Post-D10 (ADR 082): invitations are addressed by email only; the
+  // recipient becomes a member when they accept.
   async function handleInvite(event) {
     event.preventDefault();
     const value = invitee.trim();
-    const isId = /^\d+$/.test(value);
     if (!value) return setError("Enter the email address of the person you're inviting.");
-    if (isId ? Number(value) === accountId : false) return setError("You're already the owner of this workspace.");
-    if (!isId && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return setError("Enter a full email address, such as name@example.com.");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return setError("Enter a full email address, such as name@example.com.");
 
     setBusy(true);
     setError("");
     try {
-      const { invitation, token, emailed } = await createInvitation(selected.id, isId ? { inviteeId: Number(value) } : { email: value });
+      const { invitation, token, emailed } = await createInvitation(selected.id, { email: value });
       setIssued((current) => [
-        { ...invitation, token, emailed, sentTo: isId ? `Account ${value}` : value, workspaceName: selected.name, status: "pending" },
+        { ...invitation, token, emailed, sentTo: value, workspaceName: selected.name, status: "pending" },
         ...current,
       ]);
       setInvitee("");
@@ -953,8 +1044,8 @@ function InvitationPanel({ ownedWorkspaces, accountId }) {
         <div>
           <h2 id="invite-heading">Invite a member</h2>
           <p>
-            We email them a link that works once and expires after 24 hours. They join after accepting it. The code is also shown
-            here in case the email doesn't arrive.
+            Invite by email address. They get a link that works once and expires after 24 hours, and they join only after
+            accepting it. The code is shown here, to you only, in case the email doesn't arrive.
           </p>
         </div>
       </div>
@@ -973,10 +1064,10 @@ function InvitationPanel({ ownedWorkspaces, accountId }) {
           <label htmlFor={inviteeFieldId}>Their email</label>
           <input
             id={inviteeFieldId}
-            type="text"
+            type="email"
             inputMode="email"
             autoComplete="off"
-            placeholder="name@example.com or an account ID"
+            placeholder="name@example.com"
             maxLength={255}
             value={invitee}
             onChange={(event) => setInvitee(event.target.value)}
@@ -1001,7 +1092,7 @@ function InvitationPanel({ ownedWorkspaces, accountId }) {
                   {invite.sentTo} to {invite.workspaceName}
                 </strong>
                 {invite.status === "pending" && (
-                  <span className="ml-2 text-sm text-muted">{invite.emailed ? "Email sent" : "Email couldn't be sent: share the code below"}</span>
+                  <span className="ml-2 text-sm text-muted">{invite.emailed ? "Email submitted · waiting for them to accept" : "Email couldn't be sent: share the code below"}</span>
                 )}
                 <span className={`pill tone-${invite.status === "pending" ? "pending" : "neutral"}`}>
                   {invite.status === "pending" ? `Expires ${timeFormat.format(new Date(invite.expiresAt))}` : "Revoked"}
@@ -1099,7 +1190,7 @@ function AccountIdCard({ accountId }) {
       <div className="panel-head">
         <div>
           <h2 id="account-id-heading">Your account ID</h2>
-          <p>Give this to a workspace owner so they can add you.</p>
+          <p>Support may ask for it. Workspace owners invite you by email address, not by this ID.</p>
         </div>
       </div>
       <div className="panel-body account-id-body">

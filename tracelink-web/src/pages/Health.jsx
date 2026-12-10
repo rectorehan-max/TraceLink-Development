@@ -19,8 +19,12 @@ const QUEUE_LABELS = {
   paused: "Paused",
 };
 
+// T4-DEF-05: shares of the card's total, shown beside each count.
+const share = (part, whole) => (whole ? `${Math.round((part / whole) * 1000) / 10}%` : "0%");
+
 function ServiceCard({ icon: Icon, title, probe, labels }) {
   const ok = probe.status === "ok";
+  const total = ok ? Object.keys(labels).reduce((sum, key) => sum + (probe.counts[key] ?? 0), 0) : 0;
   return (
     <section className="panel">
       <div className="panel-head">
@@ -37,6 +41,7 @@ function ServiceCard({ icon: Icon, title, probe, labels }) {
               <dt>{label}</dt>
               <dd className={key === "failed" || key === "FAILED" ? (probe.counts[key] ? "text-error" : undefined) : undefined}>
                 {probe.counts[key] ?? 0}
+                <span className="count-share">{share(probe.counts[key] ?? 0, total)}</span>
               </dd>
             </div>
           ))}
@@ -109,7 +114,7 @@ function FailuresCard({ probe }) {
           <h2>URL failures, last 24 hours</h2>
         </div>
         <span className={`pill tone-${failed ? "warn" : "ok"}`}>
-          {failed} of {checked} checked
+          {failed} of {checked} checked · {share(failed, checked)} failed
         </span>
       </div>
       {entries.length === 0 ? (
@@ -119,13 +124,25 @@ function FailuresCard({ probe }) {
           {entries.map(([type, count]) => (
             <div key={type}>
               <dt>{statusMeta(type).label}</dt>
-              <dd>{count}</dd>
+              <dd>
+                {count}
+                <span className="count-share">{share(count, checked)} of checked</span>
+              </dd>
             </div>
           ))}
         </dl>
       )}
     </section>
   );
+}
+
+// D-10: the 503 "degraded" payload still carries each source's own status.
+function degradedSources(report) {
+  const down = [];
+  if (report.database?.status !== "ok") down.push("the database");
+  if (report.queue?.status !== "ok") down.push("the scan queue");
+  if (report.workers && (report.workers.status !== "ok" || !report.workers.counts?.length)) down.push("the scan workers");
+  return down;
 }
 
 // Internal support only: database and queue status with aggregate counts.
@@ -189,7 +206,9 @@ function Health() {
           <p className={`banner banner-${report.status === "ok" ? "ok" : "error"} health-banner`} role="status">
             {report.status === "ok"
               ? "All services are responding."
-              : "Some services aren't responding. Scans may stall until they recover."}
+              : `Degraded: ${degradedSources(report).join(", ") || "a service"} ${
+                  degradedSources(report).length > 1 ? "aren't" : "isn't"
+                } responding. Scans may stall until ${degradedSources(report).length > 1 ? "they recover" : "it recovers"}.`}
             {checkedAt && <span className="banner-meta">Checked {timeFormat.format(checkedAt)}</span>}
           </p>
           <div className="health-grid">

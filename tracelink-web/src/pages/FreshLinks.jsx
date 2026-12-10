@@ -150,6 +150,17 @@ function FreshLinks({ activeWorkspace, onOpenJob }) {
   const scopeText = activeWorkspace
     ? `Shared with everyone in ${activeWorkspace.name}.`
     : "Only you can see these. Teammates' workspaces keep their own.";
+  // D-07: marking stale is a refresh action; archived workspaces and members
+  // without the refresh permission can only read.
+  const markBlocked = !activeWorkspace
+    ? ""
+    : activeWorkspace.status === "ARCHIVED"
+      ? "This workspace is archived, so its links can't be marked stale."
+      : activeWorkspace.capabilities?.refreshScans === false
+        ? activeWorkspace.role === "OWNER"
+          ? "You own this workspace, so marking links stale is left to its admins and members. You can still review the list."
+          : "The workspace owner has turned off re-checking for members, so you can't mark links stale here."
+        : "";
 
   function reset(next = {}) {
     setSelected(new Set());
@@ -213,6 +224,12 @@ function FreshLinks({ activeWorkspace, onOpenJob }) {
         {scopeText}
       </PageHeader>
 
+      {markBlocked && (
+        <p className="banner banner-warn" role="status">
+          {markBlocked}
+        </p>
+      )}
+
       <div className="fresh-tabs" role="tablist" aria-label="Link state">
         {STATES.map((item) => {
           const count = data ? (item.id === "fresh" ? data.counts.fresh : item.id === "stale" ? data.counts.stale : data.counts.fresh + data.counts.stale) : null;
@@ -248,7 +265,7 @@ function FreshLinks({ activeWorkspace, onOpenJob }) {
               <p>Most recently checked first.</p>
             </div>
             {selectedIds.length > 0 && (
-              <button type="button" className="button button-secondary" disabled={marking} onClick={() => markStale(selectedIds)}>
+              <button type="button" className="button button-secondary" disabled={marking || Boolean(markBlocked)} onClick={() => markStale(selectedIds)}>
                 <Hourglass size={15} aria-hidden="true" />
                 Mark {selectedIds.length} stale
               </button>
@@ -380,7 +397,7 @@ function FreshLinks({ activeWorkspace, onOpenJob }) {
                             <button
                               type="button"
                               className="button button-small button-ghost"
-                              disabled={marking}
+                              disabled={marking || Boolean(markBlocked)}
                               onClick={() => markStale([record.id])}
                             >
                               Mark stale

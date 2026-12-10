@@ -6,10 +6,11 @@ import EmptyState from "../components/EmptyState";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
 import { FINDING_LABELS, statusMeta } from "../lib/status";
-import { getHealth, getJobResults, listAdminJobs, listJobs, listSupportQueue } from "../services/api";
+import { getCohortAnalytics, getHealth, listAdminJobs, listAdminUsers, listEscalations, listJobs, listSupportQueue } from "../services/api";
 
-// Analytics per actor, computed in the browser from data the API already
-// returns. There is no analytics API yet, so each section says what it covers.
+// Analytics per actor. SEO users get D-06 cohort analytics from the API; the
+// other views are computed from data the API already returns, and each section
+// says what it covers.
 
 const WEEKS = 8;
 const SAMPLE_SCANS = 15; // recent finished scans whose results feed the outcome mix
@@ -61,16 +62,38 @@ const durationOf = (job) => (job.startedAt && job.completedAt ? new Date(job.com
 
 // ---- Data loaders, one per actor -------------------------------------------
 
+// D-06: two requests. The job list, then one cohort call for the most recent
+// finished scans (at most 15), instead of loading every scan's rows.
 async function loadScans() {
   const { jobs, total } = await listJobs({ page: 1, pageSize: 100 });
   const sample = jobs.filter((job) => job.status === "COMPLETED").slice(0, SAMPLE_SCANS);
-  const summaries = await Promise.all(sample.map((job) => getJobResults(job.jobId).then((data) => data.summary).catch(() => null)));
-  return { jobs, total, summaries: summaries.filter(Boolean) };
+  let cohort = { jobs: [], unavailableJobIds: [] };
+  let cohortError = "";
+  if (sample.length) {
+    // If this second call fails, the job-list figures still show.
+    try {
+      cohort = await getCohortAnalytics(sample.map((job) => job.jobId));
+    } catch (err) {
+      cohortError = err.message;
+    }
+  }
+  return { jobs, total, cohort, cohortError };
 }
 
+// T4-DEF-05: the admin view also sums up the other admin tabs. Each source is
+// optional, so one failing doesn't hide the job figures.
 async function loadPlatform() {
-  const { jobs, nextBeforeId } = await listAdminJobs({ limit: 100 });
-  return { jobs, more: Boolean(nextBeforeId) };
+  const [{ jobs, nextBeforeId }, users, escalations] = await Promise.all([
+    listAdminJobs({ limit: 100 }),
+    listAdminUsers({ limit: 1 }).catch(() => null),
+    listEscalations(null, 100).catch(() => null),
+  ]);
+  return {
+    jobs,
+    more: Boolean(nextBeforeId),
+    accounts: users?.counts ?? null,
+    openEscalations: escalations ? escalations.tickets.filter((ticket) => ticket.status !== "RESOLVED").length : null,
+  };
 }
 
 async function loadTickets() {
@@ -155,7 +178,10 @@ function Breakdown({ title, description, rows, empty }) {
 // ---- Views -----------------------------------------------------------------
 
 function ScanAnalytics({ data }) {
-  const { jobs, total, summaries } = data;
+  const { jobs, total, cohort, cohortError } = data;
+  const summaries = cohort.jobs;
+  const partialCount = summaries.filter((job) => job.partial).length;
+  const unavailableCount = cohort.unavailableJobIds.length;
   if (jobs.length === 0) {
     return (
       <EmptyState icon={CircleAlert} title="No scans yet">
@@ -171,13 +197,12 @@ function ScanAnalytics({ data }) {
 
   const byStatus = {};
   const findings = {};
+  // Effective statuses (after manual review) over checked rows only.
   for (const summary of summaries) {
-    for (const [status, count] of Object.entries(summary.byStatus ?? {})) byStatus[status] = (byStatus[status] ?? 0) + count;
+    for (const [status, count] of Object.entries(summary.effectiveStatuses ?? {})) byStatus[status] = (byStatus[status] ?? 0) + count;
     for (const [finding, count] of Object.entries(summary.findings ?? {})) findings[finding] = (findings[finding] ?? 0) + count;
   }
-  const checked = Object.entries(byStatus)
-    .filter(([status]) => !["INVALID", "DUPLICATE", "PENDING"].includes(status))
-    .reduce((sum, [, count]) => sum + count, 0);
+  const checked = summaries.reduce((sum, summary) => sum + (summary.coverage?.checkedRows ?? 0), 0);
   const working = byStatus.OPERATIONAL ?? 0;
   const problems = Object.entries(byStatus)
     .filter(([status]) => ["error", "warn"].includes(statusMeta(status).tone))
@@ -185,6 +210,11 @@ function ScanAnalytics({ data }) {
 
   return (
     <>
+      {cohortError && (
+        <p className="banner banner-warn" role="status">
+          Link outcomes and page findings couldn't be loaded ({cohortError}). The scan counts below are still current.
+        </p>
+      )}
       <Stats
         items={[
           { label: "Scans", value: jobs.length, note: total > jobs.length ? `latest ${jobs.length} of ${total}` : undefined },
@@ -218,14 +248,35 @@ function ScanAnalytics({ data }) {
       </div>
       <p className="analytics-source">
         From the scans you can open: your own and those shared in your workspaces. Outcome and finding counts use your{" "}
-        {summaries.length} most recent finished scans.
+        {summaries.length} most recent finished scans ({checked.toLocaleString()} checked links) and reflect manual reviews.
+        {partialCount > 0 && ` ${partialCount === 1 ? "1 scan was" : `${partialCount} scans were`} only partly checked.`}
+        {unavailableCount > 0 &&
+          ` ${unavailableCount === 1 ? "1 scan is" : `${unavailableCount} scans are`} no longer available to you and ${
+            unavailableCount === 1 ? "was" : "were"
+          } left out.`}
       </p>
     </>
   );
 }
 
 function PlatformAnalytics({ data }) {
-  const { jobs, more } = data;
+  const { jobs, more, accounts, openEscalations } = data;
+  const glance = [
+    accounts && { label: "Active accounts", value: accounts.ACTIVE ?? 0, note: "Users and access" },
+    accounts && {
+      label: "Suspended or archived",
+      value: (accounts.SUSPENDED ?? 0) + (accounts.ARCHIVED ?? 0),
+      tone: accounts.SUSPENDED ? "warn" : undefined,
+      note: "Users and access",
+    },
+    accounts && { label: "Closed by owners", value: accounts.DELETED ?? 0, note: "Users and access" },
+    openEscalations != null && {
+      label: "Open escalations",
+      value: openEscalations,
+      tone: openEscalations ? "warn" : "ok",
+      note: "Escalated tickets",
+    },
+  ].filter(Boolean);
   const counts = { QUEUED: 0, PROCESSING: 0, COMPLETED: 0, FAILED: 0 };
   jobs.forEach((job) => {
     counts[job.status] = (counts[job.status] ?? 0) + 1;
@@ -234,6 +285,13 @@ function PlatformAnalytics({ data }) {
   const avgDuration = average(jobs.filter((job) => job.status === "COMPLETED").map(durationOf).filter((v) => v != null));
   return (
     <>
+      {glance.length > 0 && (
+        <section aria-label="Admin tabs at a glance">
+          <h2 className="analytics-subhead">At a glance</h2>
+          <Stats items={glance} />
+        </section>
+      )}
+      <h2 className="analytics-subhead">Scan jobs</h2>
       <Stats
         items={[
           { label: "Jobs", value: jobs.length, note: more ? "latest 100" : "every job" },

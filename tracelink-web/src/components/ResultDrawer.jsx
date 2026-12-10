@@ -4,7 +4,16 @@ import { CircleAlert, ExternalLink, LoaderCircle, X } from "lucide-react";
 
 import EmptyState from "./EmptyState";
 import StatusBadge from "./StatusBadge";
-import { assignResult, getResult, listWorkspaceMembers, submitReview, unassignResult } from "../services/api";
+import {
+  assignResult,
+  getRevalidationPreview,
+  revalidateJob,
+  getResult,
+  listResultAssignments,
+  listWorkspaceMembers,
+  submitReview,
+  unassignResult,
+} from "../services/api";
 import { EVALUATION_VALUES, OVERRIDE_STATUSES, WORKSPACE_ROLES, statusMeta } from "../lib/status";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -29,7 +38,7 @@ function EvaluationValue({ value }) {
 // manual review form. Rendered with key={resultId} so each result loads fresh.
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-function ResultDrawer({ resultId, workspaces = [], onClose, onChanged }) {
+function ResultDrawer({ resultId, workspaces = [], onClose, onChanged, onOpenJob, ownerView = false }) {
   const drawerRef = useRef(null);
   const closeRef = useRef(null);
   const titleId = useId();
@@ -180,8 +189,28 @@ function ResultDrawer({ resultId, workspaces = [], onClose, onChanged }) {
 
               <PageAnalysisSection analysis={data.pageAnalysis} technical={technical} />
               <EvaluationSection evaluation={data.aiEvaluation} hasAnalysis={Boolean(data.pageAnalysis)} />
-              <ReviewSection resultId={resultId} reviews={data.manualReviews} onSaved={refresh} />
+              {/* Post-D10: the workspace owner monitors and assigns; admins and members review and re-check. */}
+              {ownerView ? (
+                <section className="drawer-section">
+                  <h3>Manual review</h3>
+                  <p className="muted">
+                    You own this workspace, so reviews are done by its admins and members. Assign this link to one of them
+                    below. Past reviews stay listed here.
+                  </p>
+                  {data.manualReviews.length > 0 && (
+                    <p className="muted">
+                      {data.manualReviews.length === 1 ? "1 review" : `${data.manualReviews.length} reviews`} so far; the latest
+                      decided the status shown above.
+                    </p>
+                  )}
+                </section>
+              ) : (
+                <ReviewSection resultId={resultId} reviews={data.manualReviews} onSaved={refresh} />
+              )}
               <AssignSection resultId={resultId} workspaces={workspaces} />
+              {!ownerView && onOpenJob && technical?.checkedAt && (
+                <RecheckLinkSection jobId={technical.scanJobId} urlId={technical.urlId} onOpenJob={onOpenJob} />
+              )}
             </>
           )}
         </div>
@@ -375,15 +404,105 @@ function ReviewSection({ resultId, reviews, onSaved }) {
   );
 }
 
+// D-05: re-check just this row. The preview says whether it qualifies (failed,
+// unsuitable or stale) and why a re-check may be blocked.
+function RecheckLinkSection({ jobId, urlId, onOpenJob }) {
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    getRevalidationPreview(jobId, { urlId })
+      .then((data) => {
+        if (!cancelled) setPreview(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId, urlId]);
+
+  if (!preview) return null;
+
+  const eligible = preview.eligibleUrlIds.includes(urlId);
+  const blocker = preview.workspaceArchived
+    ? "The workspace is archived."
+    : preview.permissionDisabled
+      ? "The workspace owner turned off re-checking for members."
+      : preview.batchActive || preview.scopeOverlap
+        ? "A scan of this file is already running."
+        : preview.retryLimitReached
+          ? "This job is already a re-check of a re-check."
+          : preview.retryJobId
+            ? ""
+            : !eligible
+              ? preview.freshUrlIds.includes(urlId)
+                ? "Its saved result is still fresh, so a re-check would reuse it."
+                : "It loaded normally, so it doesn't need a re-check."
+              : "";
+
+  async function start() {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await revalidateJob(jobId, { urlId });
+      onOpenJob(next.jobId);
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="drawer-section">
+      <h3>Re-check this link</h3>
+      {preview.retryJobId ? (
+        <p className="muted">
+          This job already has a re-check:{" "}
+          <button type="button" className="link-button" onClick={() => onOpenJob(preview.retryJobId)}>
+            job {preview.retryJobId}
+          </button>
+          .
+        </p>
+      ) : (
+        <>
+          <p className="muted">
+            Starts a new job that scans only this URL again; this result stays as it is.{blocker && ` ${blocker}`}
+          </p>
+          <div className="button-row">
+            <button type="button" className="button button-secondary" disabled={busy || Boolean(blocker)} onClick={start}>
+              {busy ? "Starting…" : "Re-check this link"}
+            </button>
+          </div>
+        </>
+      )}
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+// D-09 assignment rounds, newest first.
+const ROUND_LABEL = { OPEN: "Open", COMPLETED: "Reviewed", CANCELLED: "Cancelled" };
+const ROUND_TONE = { OPEN: "pending", COMPLETED: "ok", CANCELLED: "neutral" };
+const historyDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
 // Owners and admins pick a reviewer by name from the workspace's member
 // directory; the selected userId goes to the existing assignment endpoint.
 function AssignSection({ resultId, workspaces }) {
-  const managed = workspaces.filter((workspace) => ["OWNER", "ADMIN"].includes(workspace.role));
+  // Post-D10: owners and workspace admins manage assignments (manageReviewAssignments).
+  const managed = workspaces.filter((workspace) => workspace.capabilities?.manageReviewAssignments);
   const workspaceFieldId = useId();
   const assigneeFieldId = useId();
   const [workspaceId, setWorkspaceId] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
   const [roster, setRoster] = useState({ workspaceId: null, members: null, error: "" });
+  const [history, setHistory] = useState({ workspaceId: null, rounds: null });
+  const [historyReload, setHistoryReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
 
@@ -408,11 +527,39 @@ function AssignSection({ resultId, workspaces }) {
     };
   }, [selectedId]);
 
+  useEffect(() => {
+    if (!selectedId) return undefined;
+    let cancelled = false;
+    listResultAssignments(selectedId, resultId)
+      .then((rounds) => {
+        if (!cancelled) setHistory({ workspaceId: selectedId, rounds });
+      })
+      .catch(() => {
+        // 404 means the scan isn't saved to this workspace; show no history.
+        if (!cancelled) setHistory({ workspaceId: selectedId, rounds: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, resultId, historyReload]);
+
   if (!selectedId) return null;
 
   const members = roster.workspaceId === selectedId ? roster.members : null;
   const rosterError = roster.workspaceId === selectedId ? roster.error : "";
-  const chosen = members?.find((member) => member.userId === Number(assigneeId));
+  // Post-D10: the owner can't receive reviews, and members only while the
+  // owner allows members to review. Everyone stays in the history names.
+  const selectedWorkspace = managed.find((workspace) => workspace.id === selectedId);
+  const membersMayReview = selectedWorkspace?.memberPermissions?.memberCanReview !== false;
+  const eligible = (members ?? []).filter(
+    (member) => member.role === "ADMIN" || (member.role === "MEMBER" && membersMayReview)
+  );
+  const chosen = eligible.find((member) => member.userId === Number(assigneeId));
+  const rounds = history.workspaceId === selectedId ? history.rounds : null;
+  const latest = rounds?.[0] ?? null;
+  // D-09: assigning the same person again after they finished starts a new round.
+  const restart = Boolean(chosen && latest?.status === "COMPLETED" && latest.assigneeId === chosen.userId);
+  const nameOf = (userId) => members?.find((member) => member.userId === userId)?.fullName ?? `Account ${userId}`;
 
   async function run(action) {
     if (action === "assign" && !chosen) {
@@ -423,12 +570,18 @@ function AssignSection({ resultId, workspaces }) {
     setMessage(null);
     try {
       if (action === "assign") {
-        await assignResult(selectedId, resultId, chosen.userId);
-        setMessage({ tone: "ok", text: `Assigned to ${chosen.fullName}. It appears in their "Assigned to me" list.` });
+        await assignResult(selectedId, resultId, chosen.userId, { restart });
+        setMessage({
+          tone: "ok",
+          text: restart
+            ? `New review round opened for ${chosen.fullName}.`
+            : `Assigned to ${chosen.fullName}. It appears in their "Assigned to me" list.`,
+        });
       } else {
         await unassignResult(selectedId, resultId);
         setMessage({ tone: "ok", text: "Assignment removed." });
       }
+      setHistoryReload((count) => count + 1);
     } catch (err) {
       setMessage({
         tone: "error",
@@ -473,8 +626,16 @@ function AssignSection({ resultId, workspaces }) {
             disabled={!members}
             onChange={(event) => setAssigneeId(event.target.value)}
           >
-            <option value="">{members ? "Choose a member" : rosterError ? "Members unavailable" : "Loading members…"}</option>
-            {(members ?? []).map((member) => (
+            <option value="">
+              {!members
+                ? rosterError
+                  ? "Members unavailable"
+                  : "Loading members…"
+                : eligible.length
+                  ? "Choose a reviewer"
+                  : "No one can take reviews yet"}
+            </option>
+            {eligible.map((member) => (
               <option key={member.userId} value={member.userId}>
                 {member.fullName} ({WORKSPACE_ROLES[member.role] ?? member.role}, account {member.userId})
               </option>
@@ -489,12 +650,30 @@ function AssignSection({ resultId, workspaces }) {
       )}
       <div className="button-row">
         <button type="button" className="button button-secondary" disabled={busy} onClick={() => run("assign")}>
-          Assign
+          {restart ? "Start new review round" : "Assign"}
         </button>
-        <button type="button" className="button button-ghost" disabled={busy} onClick={() => run("unassign")}>
+        <button
+          type="button"
+          className="button button-ghost"
+          disabled={busy || latest?.status !== "OPEN"}
+          onClick={() => run("unassign")}
+        >
           Remove assignment
         </button>
       </div>
+      {rounds && rounds.length > 0 && (
+        <ul className="assign-history" aria-label="Assignment history">
+          {rounds.slice(0, 5).map((round) => (
+            <li key={round.id}>
+              <span className={`pill tone-${ROUND_TONE[round.status] ?? "neutral"}`}>{ROUND_LABEL[round.status] ?? round.status}</span>
+              <span>
+                {nameOf(round.assigneeId)}, assigned {historyDate.format(new Date(round.assignedAt))}
+                {round.resolvedAt && `, ${round.status === "COMPLETED" ? "reviewed" : "closed"} ${historyDate.format(new Date(round.resolvedAt))}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       {message && (
         <p className={`banner banner-${message.tone}`} role={message.tone === "error" ? "alert" : "status"}>
           {message.text}

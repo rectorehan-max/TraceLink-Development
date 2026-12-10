@@ -78,7 +78,9 @@ function AdminUsers({ account }) {
   return (
     <div className="page">
       <PageHeader title="Users and access">
-        Every TraceLink account. Change an internal role or deactivate an account; suspending or archiving signs it out at once.
+        Every TraceLink account. Change an internal role, or suspend or archive an account; either signs it out at once.
+        Deletion is the account holder's own action (Account page), so it isn't offered here; the Deleted count shows
+        accounts their owners closed.
       </PageHeader>
 
       {data && (
@@ -87,6 +89,7 @@ function AdminUsers({ account }) {
             <div key={key} className="stat">
               <span className="stat-label">{meta.label}</span>
               <span className="stat-value">{counts[key] ?? 0}</span>
+              {key === "DELETED" && <span className="stat-note">closed by their owners</span>}
             </div>
           ))}
         </div>
@@ -168,15 +171,23 @@ function UserRow({ user, isSelf, onUpdated }) {
   const statusId = useId();
   const [role, setRole] = useState(user.internalRole);
   const [status, setStatus] = useState(user.accountStatus);
+  const passwordId = useId();
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
   const deleted = user.accountStatus === "DELETED";
   const changed = role !== user.internalRole || status !== user.accountStatus;
   const meta = STATUSES[user.accountStatus] ?? { label: user.accountStatus, tone: "neutral" };
 
+  // D-02: every role or status change is confirmed with the administrator's
+  // own password, and ends the target account's sessions.
   async function save() {
     if (!changed) {
       setMessage({ tone: "error", text: "Choose a different role or status first." });
+      return;
+    }
+    if (!password) {
+      setMessage({ tone: "error", text: "Enter your own password to confirm this change." });
       return;
     }
     const fields = {};
@@ -185,16 +196,26 @@ function UserRow({ user, isSelf, onUpdated }) {
     setBusy(true);
     setMessage(null);
     try {
-      const updated = await updateAdminUser(user.id, fields);
+      const updated = await updateAdminUser(user.id, fields, password);
       onUpdated(updated);
-      setMessage({
-        tone: "ok",
-        text: fields.accountStatus && fields.accountStatus !== "ACTIVE" ? "Saved. The account was signed out." : "Saved.",
-      });
+      setPassword("");
+      setMessage({ tone: "ok", text: "Saved. Their existing sessions were ended, so they sign in again." });
     } catch (err) {
-      setRole(user.internalRole);
-      setStatus(user.accountStatus);
-      setMessage({ tone: "error", text: err.message });
+      // A wrong password keeps the choices so the admin can retry.
+      if (err.status !== 401) {
+        setRole(user.internalRole);
+        setStatus(user.accountStatus);
+      }
+      setPassword("");
+      const hints = {
+        LAST_ACTIVE_ADMIN: "This is the only active system administrator. Give another account that role first.",
+        ADMIN_REAUTHENTICATION_REQUIRED: "Your administrator session needs confirming again. Sign out and back in, then retry.",
+        ACTIVE_SCAN: "This account has a scan running. Wait for it to finish first.",
+        ACTIVE_SUPPORT_ASSIGNMENT: "This account still has open support tickets. Reassign them first.",
+        TRANSFER_OWNERSHIP_REQUIRED: "This account owns workspaces that other people still use. Ownership must be transferred first.",
+        ACCOUNT_DELETED: "This account was deleted and can't be changed.",
+      };
+      setMessage({ tone: "error", text: hints[err.code] ?? err.message });
     } finally {
       setBusy(false);
     }
@@ -213,7 +234,7 @@ function UserRow({ user, isSelf, onUpdated }) {
       </div>
       <span className={`pill tone-${meta.tone}`}>{meta.label}</span>
       {deleted ? (
-        <p className="muted user-locked">Deleted accounts can't be changed.</p>
+        <p className="muted user-locked">Closed by its owner. Deleted accounts are kept as de-identified records and can't be changed or restored.</p>
       ) : isSelf ? (
         <p className="muted user-locked">Another administrator must change your own role or status.</p>
       ) : (
@@ -238,6 +259,20 @@ function UserRow({ user, isSelf, onUpdated }) {
               ))}
             </select>
           </div>
+          {changed && (
+            <div className="field">
+              <label htmlFor={passwordId}>Your password</label>
+              <input
+                id={passwordId}
+                type="password"
+                autoComplete="current-password"
+                maxLength={128}
+                value={password}
+                disabled={busy}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </div>
+          )}
           <button type="button" className="button button-secondary" onClick={save} disabled={busy}>
             {busy ? "Saving…" : "Save"}
           </button>

@@ -61,8 +61,9 @@ export const NAV_GROUPS = [
       // requireInternalRole("ADMIN", "OPERATOR") on /logs; security events are ADMIN only.
       { id: "logs", label: "System logs", icon: ScrollText, roles: ["ADMIN", "OPERATOR"] },
       // SRS FR-8.2 / FR-8.4 / FR-8.6 (added 20261207). Mirrors requireInternalRole
-      // on /support/escalations (ADMIN, OPERATOR), /admin/users and /admin/integrity (ADMIN).
-      { id: "escalations", label: "Escalated tickets", icon: Siren, roles: ["ADMIN", "OPERATOR"] },
+      // on /support/escalations, /admin/users and /admin/integrity (ADMIN only;
+      // ADR 084 removed the Operator escalation inbox).
+      { id: "escalations", label: "Escalated tickets", icon: Siren, roles: ["ADMIN"] },
       { id: "admin-users", label: "Users and access", icon: UserCog, roles: ["ADMIN"] },
       { id: "integrity", label: "Data integrity", icon: DatabaseZap, roles: ["ADMIN"] },
     ],
@@ -73,9 +74,15 @@ export const NAV_GROUPS = [
   },
   {
     label: "Help",
-    // Raising your own ticket belongs to the external actors; support staff
-    // work every ticket from the Support queue instead.
-    items: [{ id: "support", label: "Support", icon: LifeBuoy, roles: EXTERNAL }],
+    // Raising your own ticket belongs to the external actors. Platform
+    // Operators (ADR 084) report incidents to IT Support or straight to System
+    // Administrators, and follow them under My tickets. Support staff work
+    // every ticket from the Support queue instead.
+    items: [
+      { id: "support", label: "Support", icon: LifeBuoy, roles: EXTERNAL },
+      { id: "report-incident", label: "Report incident", icon: Siren, roles: ["OPERATOR"] },
+      { id: "my-tickets", label: "My tickets", icon: LifeBuoy, roles: ["OPERATOR"] },
+    ],
   },
 ];
 

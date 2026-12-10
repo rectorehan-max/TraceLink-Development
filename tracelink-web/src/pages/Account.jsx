@@ -81,12 +81,19 @@ function CloseAccount({ onAccountClosed }) {
         onAccountClosed("Your account is archived and you're signed out. A system administrator can restore it.");
       } else {
         await deleteAccount(password);
-        onAccountClosed("Your account was deleted and you're signed out.");
+        onAccountClosed("Your account is closed and you're signed out. Your past work stays as de-identified records.");
       }
     } catch (err) {
       setBusy(false);
       setBlocking(err.data?.workspaces ?? []);
-      setError(err.message);
+      // D-04 closure blockers, explained in plain words.
+      const hints = {
+        TRANSFER_OWNERSHIP_REQUIRED: "Transfer or empty these workspaces first: you own them and other people still belong to them.",
+        ACTIVE_SCAN: "A scan you started is still running. Wait for it to finish, then try again.",
+        ACTIVE_SUPPORT_ASSIGNMENT: "You still have open support tickets assigned to you. Reassign or resolve them first.",
+        LAST_ACTIVE_ADMIN: "You're the only active system administrator. Give another account that role first.",
+      };
+      setError(hints[err.code] ?? err.message);
     }
   }
 
@@ -101,12 +108,17 @@ function CloseAccount({ onAccountClosed }) {
       <div className="panel-body form-stack">
         <ul className="close-options">
           <li>
-            <strong>Archive</strong> deactivates the account but keeps your scans and history. A system administrator can
-            restore it later.
+            <strong>Archive</strong> deactivates the account but keeps your profile, scans and workspace memberships. A
+            system administrator can restore it; you then sign in with your existing password.
           </li>
           <li>
-            <strong>Delete</strong> removes your personal scans and any workspace you own alone, and anonymizes your name and
-            email on shared work. It can't be undone. If you own a workspace with other members, transfer it first.
+            <strong>Delete</strong> closes the account for good: your name and email are removed and your password stops
+            working. Your scans and review history are kept as records, no longer linked to your name, and workspaces you
+            own alone are archived. It can't be undone or restored.
+          </li>
+          <li>
+            Either one is blocked while you own a workspace with other members (transfer it first), have a scan running, or
+            have an open support assignment.
           </li>
         </ul>
         <div className="button-row">

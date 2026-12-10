@@ -2013,6 +2013,42 @@
   font-size: 14.5px;
 }
 
+/* D-09 assignment history in the result drawer (20261209) */
+.assign-history {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 13.5px;
+  color: var(--text-2);
+}
+.assign-history li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* D-05 selective re-check (20261209) */
+.recheck {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+}
+.recheck p {
+  margin: 0;
+  flex: 1 1 320px;
+  font-size: 14px;
+}
+
 /* ================= Result drawer ================= */
 
 .drawer-layer {
@@ -4426,6 +4462,54 @@ p.job-diagnostics {
   padding: 0;
   border-bottom: 0;
 }
+/* D-07 / D-08 settings additions (20261209): archive confirmation and member permissions */
+.confirm-row {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+}
+.confirm-row p {
+  margin: 0;
+  color: var(--text-2);
+}
+.permission-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.permission-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.permission-toggle:hover {
+  border-color: var(--line-strong);
+}
+.permission-toggle input {
+  margin-top: 3px;
+  accent-color: var(--teal);
+}
+.permission-toggle span {
+  display: grid;
+  gap: 2px;
+}
+.permission-toggle small {
+  font-size: 0.8125rem;
+}
+.permission-toggle:has(input:disabled) {
+  cursor: default;
+  opacity: 0.7;
+}
 .settings-danger .settings-title {
   color: var(--coral);
 }
@@ -4554,5 +4638,202 @@ p.job-diagnostics {
   .user-row {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ================= Alignment pass (20261209) ================= */
+
+/* Form rows: fields share the row so it ends flush with the panel edge, and
+   buttons keep their size. When the row has to wrap, the fields fill each line
+   instead of leaving a ragged gap on the right. */
+.inline-form > .field:not(.field-grow),
+.user-controls > .field {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+.inline-form > .field input,
+.inline-form > .field select,
+.user-controls > .field input,
+.user-controls > .field select {
+  width: 100%;
+}
+.inline-form > button,
+.user-controls > button {
+  flex: 0 0 auto;
+}
+/* The role names are long ("SEO Specialist / Workspace Owner"). */
+.user-controls > .field:first-child {
+  flex: 2 1 250px;
+}
+
+/* Summary figures: when five cells wrap into rows of three (or two), the last
+   cell spans the leftover columns so the borders close the row. */
+@media (max-width: 1100px) {
+  .stats > :last-child:nth-child(3n + 1) {
+    grid-column: span 3;
+  }
+  .stats > :last-child:nth-child(3n + 2) {
+    grid-column: span 2;
+  }
+}
+@media (max-width: 560px) {
+  .stats > :last-child:nth-child(3n + 1),
+  .stats > :last-child:nth-child(3n + 2) {
+    grid-column: auto;
+  }
+  .stats > :last-child:nth-child(odd) {
+    grid-column: span 2;
+  }
+}
+
+/* Job diagnostics counts: no per-cell bottom borders (they stopped short on a
+   partial row); one rule under the whole block instead. */
+.count-grid {
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  border-bottom: 1px solid var(--line);
+}
+.count-grid > div {
+  border-bottom: 0;
+}
+
+/* Results table: route and note need room, or their text wraps into tall,
+   uneven rows. The table already scrolls sideways on narrow screens. */
+.data-table td.col-route,
+.data-table th.col-route {
+  min-width: 150px;
+}
+.data-table td.col-note {
+  min-width: 180px;
+}
+
+/* Admin job actions: space between the explanation and the button. */
+.admin-actions {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.admin-actions p {
+  margin: 0;
+}
+.admin-actions .admin-subhead {
+  margin-bottom: 0;
+}
+
+/* A form row with a hint under one field: line the inputs up at the top and
+   drop the button by one label height (label line + 6px gap) to match. */
+.inline-form:has(> .field > .field-hint, > .field > .field-error) {
+  align-items: flex-start;
+}
+.inline-form:has(> .field > .field-hint, > .field > .field-error) > button {
+  margin-top: 27.5px;
+}
+
+/* Workspace list: names stay readable instead of breaking every word. */
+.data-table td.col-workspace-name {
+  min-width: 120px;
+}
+/* T4-DEF-04: the three row actions stack in one right-aligned column so the
+   workspace list fits its panel instead of scrolling sideways. */
+.data-table .workspace-actions {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.workspace-table th,
+.workspace-table td {
+  padding-inline: 12px;
+}
+
+/* T4-DEF-05: side panels in the two-column layout (Support "New ticket",
+   Reports options, New scan format guide).
+   - They start level with the main panel: the generic ".panel + .panel" gap
+     is for stacked panels, not side-by-side ones.
+   - Their contents shrink to the 340px column: grid items default to their
+     content width, so long select options pushed the form past the edge. */
+.ticket-chevron {
+  flex: none;
+  color: var(--muted);
+  transition: transform 160ms ease;
+}
+.ticket.is-open .ticket-chevron {
+  transform: rotate(180deg);
+}
+
+.escalation-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* ADR 084: Report incident route choice and fixed destinations. */
+.route-choice {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.route-choice legend {
+  margin-bottom: 6px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.route-destination {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+/* T4-DEF-05: section labels in the admin Analytics view. */
+.analytics-subhead {
+  margin: 20px 0 0;
+  color: var(--text-2);
+  font: 600 14.5px/1.3 var(--display);
+}
+.analytics-subhead + .analytics-stats {
+  margin-top: 10px;
+}
+
+/* T4-DEF-02: small caption under a Users and access counter. */
+.stat-note {
+  display: block;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+/* T4-DEF-05: percentage beside a System Health count. */
+.count-share {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font: 500 12.5px/1.3 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+
+.split > .panel + .panel {
+  margin-top: 0;
+}
+.split-side {
+  grid-template-columns: minmax(0, 1fr);
+}
+.split-side > * {
+  min-width: 0;
+}
+.split-side select,
+.split-side input,
+.split-side textarea {
+  width: 100%;
+  max-width: 100%;
+}
+
+/* Permission toggles: centre the checkbox on the title's line. */
+.permission-toggle input {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
 }
 }

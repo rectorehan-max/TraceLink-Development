@@ -1,10 +1,10 @@
 import { useEffect, useId, useState } from "react";
 
-import { CircleAlert, LoaderCircle, Search, SearchX } from "lucide-react";
+import { CircleAlert, LoaderCircle, RotateCcw, Search, SearchX } from "lucide-react";
 
 import EmptyState from "../components/EmptyState";
 import PageHeader from "../components/PageHeader";
-import { getAdminJobDiagnostics, listAdminJobs } from "../services/api";
+import { getAdminJobDiagnostics, getRevalidationPreview, listAdminJobs, retryAdminJob, revalidateJob } from "../services/api";
 import { JOB_STATUS, statusMeta } from "../lib/status";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -22,8 +22,8 @@ function failureLabel(type) {
 }
 
 // UC-04 Inspect Scan Jobs: internal administrators search any job on the
-// platform and read its diagnostics. Read-only; the API has no admin retry or
-// refresh yet (GET /admin/jobs, GET /admin/jobs/:jobId/diagnostics).
+// platform, read its diagnostics and (D-05) retry a failed job or re-check a
+// finished one through the /admin/jobs/:jobId/... endpoints.
 function AdminJobs() {
   const jobFieldId = useId();
   const statusFieldId = useId();
@@ -80,8 +80,8 @@ function AdminJobs() {
   return (
     <div className="page">
       <PageHeader title="Job inspection">
-        Search scan jobs across every account and open a job's diagnostics. This screen is read-only: administrator
-        retry and stale-result refresh aren't available from the API yet.
+        Search scan jobs across every account, open a job's diagnostics, and retry a failed job or re-check the failed and
+        out-of-date links of a finished one.
       </PageHeader>
 
       <div className="admin-jobs">
@@ -211,13 +211,20 @@ function AdminJobs() {
           ) : null}
         </section>
 
-        <JobDiagnostics key={selectedId ?? "none"} jobId={selectedId} />
+        <JobDiagnostics
+          key={selectedId ?? "none"}
+          jobId={selectedId}
+          onStarted={(nextId) => {
+            setFilters((current) => ({ ...current, run: current.run + 1 }));
+            setSelectedId(nextId);
+          }}
+        />
       </div>
     </div>
   );
 }
 
-function JobDiagnostics({ jobId }) {
+function JobDiagnostics({ jobId, onStarted }) {
   const [state, setState] = useState({ data: null, error: null });
 
   useEffect(() => {
@@ -316,6 +323,8 @@ function JobDiagnostics({ jobId }) {
             </dl>
           </div>
 
+          <AdminJobActions jobId={jobId} status={data.status} onStarted={onStarted} />
+
           <div>
             <h3 className="admin-subhead">Failures by type</h3>
             {failures.length === 0 ? (
@@ -337,6 +346,105 @@ function JobDiagnostics({ jobId }) {
         </>
       )}
     </section>
+  );
+}
+
+// D-05 administrator actions. Retry restarts a failed job; a re-check scans
+// only the failed, unsuitable or out-of-date links of a finished one.
+function AdminJobActions({ jobId, status, onStarted }) {
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (status !== "COMPLETED") return undefined;
+    let cancelled = false;
+    getRevalidationPreview(jobId, { admin: true })
+      .then((data) => {
+        if (!cancelled) setPreview(data);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId, status]);
+
+  if (status !== "FAILED" && status !== "COMPLETED") return null;
+
+  async function run(action) {
+    setBusy(true);
+    setError("");
+    try {
+      const next = action === "retry" ? await retryAdminJob(jobId) : await revalidateJob(jobId, { admin: true });
+      onStarted(next.jobId);
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  const eligible = preview?.eligibleUrlIds.length ?? 0;
+  const blocker = !preview
+    ? ""
+    : preview.personalOwnerInactive
+      ? "The account that uploaded this file is no longer active."
+      : preview.batchActive || preview.scopeOverlap
+        ? "Another scan of this file is running."
+        : preview.retryLimitReached
+          ? "This job is already a re-check of a re-check."
+          : "";
+
+  return (
+    <div className="admin-actions">
+      <h3 className="admin-subhead">Actions</h3>
+      {status === "FAILED" ? (
+        <>
+          <p className="muted">The job stopped before finishing. A retry starts a new job for the same file.</p>
+          <button type="button" className="button button-secondary button-small" disabled={busy} onClick={() => run("retry")}>
+            <RotateCcw size={14} aria-hidden="true" />
+            {busy ? "Retrying…" : "Retry job"}
+          </button>
+        </>
+      ) : !preview ? (
+        !error && <p className="muted">Checking what a re-check would cover…</p>
+      ) : preview.retryJobId ? (
+        <p className="muted">
+          Already re-checked as{" "}
+          <button type="button" className="link-button" onClick={() => onStarted(preview.retryJobId)}>
+            job {preview.retryJobId}
+          </button>
+          .
+        </p>
+      ) : !eligible ? (
+        <p className="muted">
+          No link needs a re-check
+          {preview.freshUrlIds.length > 0 && `: ${preview.freshUrlIds.length === 1 ? "1 link is" : `${preview.freshUrlIds.length} links are`} still fresh`}.
+        </p>
+      ) : (
+        <>
+          <p className="muted">
+            {eligible === 1 ? "1 link qualifies" : `${eligible} links qualify`} for a re-check
+            {preview.freshUrlIds.length > 0 && `; ${preview.freshUrlIds.length} still fresh`}.{blocker && ` ${blocker}`}
+          </p>
+          <button
+            type="button"
+            className="button button-secondary button-small"
+            disabled={busy || Boolean(blocker)}
+            onClick={() => run("revalidate")}
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+            {busy ? "Starting…" : "Re-check links"}
+          </button>
+        </>
+      )}
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

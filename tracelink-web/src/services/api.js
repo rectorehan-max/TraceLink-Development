@@ -32,6 +32,11 @@ export function hasSession() {
   return Boolean(session);
 }
 
+// After a password reset every server session is revoked; forget this one too.
+export function clearLocalSession() {
+  storeSession(null);
+}
+
 // App registers this so any 401 sends the person back to sign-in.
 export function setUnauthorizedHandler(handler) {
   onUnauthorized = handler;
@@ -40,9 +45,13 @@ export function setUnauthorizedHandler(handler) {
 // ---- Request helper ----------------------------------------------------------
 
 export class ApiError extends Error {
-  constructor(message, status, data = null) {
+  constructor(message, status, data = null, { retryAfter = null } = {}) {
     super(message);
     this.status = status;
+    // D-10 error envelope: { error, code?, correlationId?, ...details }.
+    this.code = data?.code ?? null;
+    this.correlationId = data?.correlationId ?? null;
+    this.retryAfter = retryAfter;
     this.data = data; // the API's JSON body, e.g. { error, jobId } on a queue failure
   }
 }
@@ -53,8 +62,8 @@ const CREDENTIAL_CHECKS = ["/auth/login", "/auth/me/password", "/auth/me/archive
 const isCredentialCheck = (path, method) =>
   CREDENTIAL_CHECKS.some((route) => path.startsWith(route)) || (method === "DELETE" && path === "/auth/me");
 
-async function request(path, { method = "GET", body, form, raw = false, okStatuses = [] } = {}) {
-  const headers = {};
+async function request(path, { method = "GET", body, form, raw = false, okStatuses = [], headers: extraHeaders = {} } = {}) {
+  const headers = { ...extraHeaders };
   if (session) headers.Authorization = `Bearer ${session.token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
@@ -72,11 +81,6 @@ async function request(path, { method = "GET", body, form, raw = false, okStatus
     );
   }
 
-  if (response.status === 401 && session && !isCredentialCheck(path, method)) {
-    storeSession(null);
-    onUnauthorized();
-  }
-
   if (raw && response.ok) return response;
   if (response.status === 204) return null;
 
@@ -87,12 +91,27 @@ async function request(path, { method = "GET", body, form, raw = false, okStatus
     // Non-JSON body; fall through to the status-based message below.
   }
 
+  // D-10: a 401 on a request that carried a password usually means "wrong
+  // password" (keep the form); REAUTHENTICATION_REQUIRED or any other 401
+  // means the session is no longer valid.
+  const confirmsPassword = isCredentialCheck(path, method) || typeof body?.password === "string";
+  if (response.status === 401 && session && (data?.code === "REAUTHENTICATION_REQUIRED" || !confirmsPassword)) {
+    storeSession(null);
+    onUnauthorized();
+  }
+
   if (!response.ok && !okStatuses.includes(response.status)) {
     const fallback =
       response.status === 403
         ? "You don't have access to this."
         : `The request failed (HTTP ${response.status}).`;
-    throw new ApiError(data?.error || fallback, response.status, data);
+    let message = data?.error || fallback;
+    const retryAfter = Number(response.headers.get("Retry-After")) || null;
+    if (response.status === 429 && retryAfter) message += ` Try again in ${retryAfter} seconds.`;
+    // Server faults carry a reference people can quote to support.
+    const reference = data?.correlationId || response.headers.get("X-Request-Id");
+    if (response.status >= 500 && reference) message += ` (Reference: ${reference})`;
+    throw new ApiError(message, response.status, data, { retryAfter });
   }
   return data;
 }
@@ -150,8 +169,19 @@ export async function archiveWorkspace(workspaceId) {
   return data.workspace;
 }
 
-export async function restoreWorkspace(workspaceId) {
-  const data = await request(`/workspaces/${workspaceId}/restore`, { method: "POST" });
+// D-08: restoring needs the owner's password and the exact archivedAt value
+// the server returned (409 WORKSPACE_STATE_CHANGED if it moved on).
+export async function restoreWorkspace(workspaceId, { password, expectedArchivedAt }) {
+  const data = await request(`/workspaces/${workspaceId}/restore`, {
+    method: "POST",
+    body: { password, expectedArchivedAt },
+  });
+  return data.workspace;
+}
+
+// D-07: owner-only member permission toggles; send only the flags that change.
+export async function updateWorkspacePermissions(workspaceId, flags) {
+  const data = await request(`/workspaces/${workspaceId}/permissions`, { method: "PATCH", body: flags });
   return data.workspace;
 }
 
@@ -161,8 +191,8 @@ export function deleteWorkspace(workspaceId, confirmName) {
 }
 
 // Owner only (SRS FR-2.3). The former owner becomes a member.
-export function transferWorkspace(workspaceId, userId) {
-  return request(`/workspaces/${workspaceId}/transfer`, { method: "POST", body: { userId } });
+export function transferWorkspace(workspaceId, userId, password) {
+  return request(`/workspaces/${workspaceId}/transfer`, { method: "POST", body: { userId, password } });
 }
 
 // Owners and admins only; members get 403. Each entry: { userId, fullName, role }.
@@ -171,12 +201,6 @@ export async function listWorkspaceMembers(workspaceId) {
   return data.members;
 }
 
-export function addWorkspaceMember(workspaceId, userId, role) {
-  return request(`/workspaces/${workspaceId}/members`, {
-    method: "POST",
-    body: { userId, role },
-  });
-}
 
 export function updateWorkspaceMember(workspaceId, userId, role) {
   return request(`/workspaces/${workspaceId}/members/${userId}`, {
@@ -202,10 +226,11 @@ export function acceptInvitation(token) {
   return request("/workspace-invitations/accept", { method: "POST", body: { token } });
 }
 
-export function assignResult(workspaceId, resultId, assigneeId) {
+// D-09: `restart` opens a new review round for someone who already completed one.
+export function assignResult(workspaceId, resultId, assigneeId, { restart = false } = {}) {
   return request(`/workspaces/${workspaceId}/results/${resultId}/assignment`, {
     method: "PUT",
-    body: { assigneeId },
+    body: { assigneeId, ...(restart && { restart: true }) },
   });
 }
 
@@ -213,8 +238,15 @@ export function unassignResult(workspaceId, resultId) {
   return request(`/workspaces/${workspaceId}/results/${resultId}/assignment`, { method: "DELETE" });
 }
 
-export async function listMyAssignments() {
-  const data = await request("/review-assignments");
+// Assignment history for one result (managers see all rounds, assignees their own).
+export async function listResultAssignments(workspaceId, resultId) {
+  const data = await request(`/workspaces/${workspaceId}/results/${resultId}/assignment`);
+  return data.assignments;
+}
+
+// D-09: status is OPEN | COMPLETED | CANCELLED | ALL (server default: open and completed).
+export async function listMyAssignments(status = "ALL") {
+  const data = await request(`/review-assignments?status=${status}`);
   return data.assignments;
 }
 
@@ -282,6 +314,27 @@ export function retryJob(jobId) {
   return request(`/jobs/${jobId}/retry`, { method: "POST" });
 }
 
+// D-06 cohort analytics for up to 15 job IDs the account can open. Jobs it
+// can't open come back in unavailableJobIds instead of failing the request.
+export function getCohortAnalytics(jobIds) {
+  return request(`/jobs/analytics?jobIds=${jobIds.slice(0, 15).join(",")}`);
+}
+
+// D-05 selective re-check. The preview says which URLs a re-check would scan
+// (stale, failed or unsuitable), which are still fresh, and why it may be
+// blocked. Administrators use the /admin variant for any job.
+export function getRevalidationPreview(jobId, { urlId, admin = false } = {}) {
+  const query = urlId ? `?urlId=${encodeURIComponent(urlId)}` : "";
+  return request(`${admin ? "/admin" : ""}/jobs/${jobId}/revalidation${query}`);
+}
+
+export function revalidateJob(jobId, { urlId, admin = false } = {}) {
+  return request(`${admin ? "/admin" : ""}/jobs/${jobId}/revalidate`, {
+    method: "POST",
+    body: urlId ? { urlId } : {},
+  });
+}
+
 export function getJobDiagnostics(jobId) {
   return request(`/jobs/${jobId}/diagnostics`);
 }
@@ -336,6 +389,23 @@ export function listEscalations(beforeId, limit) {
   return ticketPage("/support/escalations", beforeId, limit);
 }
 
+// ADR 084: a Platform Operator escalates their own administrative or critical
+// technical incident straight to System Administrators. One UUID v4 key per
+// incident: a retry with the same key returns the same ticket (200), a new
+// incident needs a new key, and a reused key with other details is 409
+// IDEMPOTENCY_CONFLICT.
+export function createDirectEscalation({ subject, description, issueType, severity = "MEDIUM", note, workspaceId = null }, key) {
+  return request("/support/tickets/direct-escalation", {
+    method: "POST",
+    headers: { "Idempotency-Key": key },
+    body: { subject, description, issueType, severity, note, workspaceId },
+  });
+}
+
+export function newIdempotencyKey() {
+  return crypto.randomUUID();
+}
+
 export function resolveEscalation(ticketId, resolution) {
   return request(`/support/escalations/${ticketId}/resolution`, { method: "PATCH", body: { resolution } });
 }
@@ -352,8 +422,9 @@ export function listAdminUsers({ q = "", role = "", status = "", cursor = null, 
   return request(`/admin/users?${params}`);
 }
 
-export async function updateAdminUser(userId, fields) {
-  const data = await request(`/admin/users/${userId}`, { method: "PATCH", body: fields });
+// D-02: role and status edits need the administrator's own password.
+export async function updateAdminUser(userId, fields, password) {
+  const data = await request(`/admin/users/${userId}`, { method: "PATCH", body: { ...fields, password } });
   return data.user;
 }
 
@@ -375,6 +446,11 @@ export function listAdminJobs({ jobId = "", status = "", beforeId = null, limit 
 
 export function getAdminJobDiagnostics(jobId) {
   return request(`/admin/jobs/${jobId}/diagnostics`);
+}
+
+// D-05: administrators retry a failed job or re-check a finished one for any account.
+export function retryAdminJob(jobId) {
+  return request(`/admin/jobs/${jobId}/retry`, { method: "POST" });
 }
 
 // ---- System logs (internal ADMIN and OPERATOR roles, read-only) ---------------

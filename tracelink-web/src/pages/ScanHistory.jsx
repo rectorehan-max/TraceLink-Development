@@ -32,7 +32,7 @@ export function JobStatusPill({ status }) {
 
 // UC-02 alternative flow 1 (added 20261207): batches uploaded with "Save for
 // later" wait here until someone starts them. Hidden when there are none.
-function SavedBatches({ onScanBatch }) {
+function SavedBatches({ onScanBatch, workspaces = [] }) {
   const [batches, setBatches] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [error, setError] = useState("");
@@ -80,6 +80,10 @@ function SavedBatches({ onScanBatch }) {
       <ul className="m-0 list-none p-0">
         {batches.map((batch) => {
           const archived = batch.workspace?.status === "ARCHIVED";
+          // Post-D10: starting a scan follows the workspace's submitScans capability.
+          const scope = batch.workspace ? workspaces.find((workspace) => workspace.id === batch.workspace.id) : null;
+          const ownerDelegates = scope?.role === "OWNER";
+          const blocked = Boolean(scope) && scope.capabilities?.submitScans === false;
           return (
             <li key={batch.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-3.5">
               <div className="grid min-w-0 gap-0.5 [overflow-wrap:anywhere]">
@@ -92,6 +96,12 @@ function SavedBatches({ onScanBatch }) {
               </div>
               {archived ? (
                 <span className="muted">Workspace archived; restore it to scan.</span>
+              ) : blocked ? (
+                <span className="muted">
+                  {ownerDelegates
+                    ? "You own this workspace; an admin or member starts its scans."
+                    : "The workspace owner has turned off scanning for members."}
+                </span>
               ) : (
                 <button type="button" className="button button-primary button-small" onClick={() => start(batch)} disabled={busyId !== null}>
                   <Play size={14} aria-hidden="true" />
@@ -106,7 +116,7 @@ function SavedBatches({ onScanBatch }) {
   );
 }
 
-function ScanHistory({ onOpenJob, onNewScan, onScanBatch }) {
+function ScanHistory({ onOpenJob, onNewScan, onScanBatch, workspaces = [] }) {
   const statusId = useId();
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState("");
@@ -151,7 +161,7 @@ function ScanHistory({ onOpenJob, onNewScan, onScanBatch }) {
         Every scan you started, plus scans saved to workspaces you belong to. Newest first.
       </PageHeader>
 
-      {onScanBatch && <SavedBatches onScanBatch={onScanBatch} />}
+      {onScanBatch && <SavedBatches onScanBatch={onScanBatch} workspaces={workspaces} />}
 
       <section className="panel">
         <div className="toolbar">

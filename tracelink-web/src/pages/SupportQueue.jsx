@@ -6,7 +6,9 @@ import EmptyState from "../components/EmptyState";
 import PageHeader from "../components/PageHeader";
 import { assignTicket, escalateTicket, listSupportQueue, resolveTicket } from "../services/api";
 
-const ESCALATION_ROLES = { ADMIN: "System Administrators", OPERATOR: "Platform Operators" };
+// ADR 084: Support escalates only to System Administrators. OPERATOR stays as
+// a label for older tickets routed there before the change.
+const ESCALATION_ROLES = { ADMIN: "System Administrators", OPERATOR: "Platform Operators (earlier routing)" };
 import { TicketItem } from "./Support";
 
 const REFRESH_MS = 30000;
@@ -84,7 +86,7 @@ function SupportQueue({ account }) {
           </button>
         }
       >
-        Tickets from every TraceLink account. Assign one to a support account, then resolve it with a note the requester can read.
+        Tickets from every TraceLink account. Open a ticket to assign it, resolve it with a note the requester can read, or escalate it to administrators or platform operators.
         {updatedAt && <span className="queue-updated"> Updated {timeFormat.format(updatedAt)}; refreshes every 30 seconds.</span>}
       </PageHeader>
 
@@ -143,7 +145,12 @@ function SupportQueue({ account }) {
                   {ticket.assigneeId ? `, assigned to account ${ticket.assigneeId}` : ", not assigned yet"}
                 </p>
                 {ticket.status !== "RESOLVED" && (
-                  <TicketActions ticket={ticket} accountId={account.id} onUpdated={replace} />
+                  <TicketActions
+                    ticket={ticket}
+                    accountId={account.id}
+                    onUpdated={replace}
+                    onStale={() => setReload((count) => count + 1)}
+                  />
                 )}
               </TicketItem>
             ))}
@@ -161,15 +168,13 @@ function SupportQueue({ account }) {
   );
 }
 
-function TicketActions({ ticket, accountId, onUpdated }) {
+function TicketActions({ ticket, accountId, onUpdated, onStale }) {
   const assigneeId = useId();
   const resolutionId = useId();
-  const escalateRoleId = useId();
   const escalateNoteId = useId();
   const [assignee, setAssignee] = useState(String(ticket.assigneeId ?? accountId));
   const [resolution, setResolution] = useState("");
   const [escalating, setEscalating] = useState(false);
-  const [toRole, setToRole] = useState("ADMIN");
   const [evidence, setEvidence] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -194,11 +199,19 @@ function TicketActions({ ticket, accountId, onUpdated }) {
         action === "assign"
           ? await assignTicket(ticket.id, Number(assignee))
           : action === "escalate"
-            ? await escalateTicket(ticket.id, toRole, evidence.trim())
+            ? await escalateTicket(ticket.id, "ADMIN", evidence.trim())
             : await resolveTicket(ticket.id, resolution.trim());
       onUpdated(updated);
+      // ADR 084: an escalated ticket leaves the ordinary queue, so reload it.
+      if (action === "escalate") onStale();
     } catch (err) {
-      setError(err.message);
+      // D-10: someone else escalated or resolved it first; reload the queue.
+      if (err.code === "TICKET_ESCALATED" || err.code === "TICKET_RESOLVED") {
+        setError(`${err.message}. The queue was refreshed.`);
+        onStale();
+      } else {
+        setError(err.message);
+      }
     } finally {
       setBusy("");
     }
@@ -211,7 +224,7 @@ function TicketActions({ ticket, accountId, onUpdated }) {
         <p className="banner banner-warn" role="status">
           Escalated to {ESCALATION_ROLES[ticket.escalatedToRole] ?? ticket.escalatedToRole}
           {ticket.escalatedAt ? ` on ${new Date(ticket.escalatedAt).toLocaleString()}` : ""}. They resolve it from their Escalated
-          tickets screen.
+          tickets screen; it can't be changed here.
         </p>
         {ticket.escalationNote && (
           <p className="muted">
@@ -271,18 +284,12 @@ function TicketActions({ ticket, accountId, onUpdated }) {
       {escalating && (
         <div className="escalate-form form-stack">
           <p className="muted">
-            Hand this ticket to another internal team when it needs their role. It moves to their queue; your access doesn't change.
+            Hand this ticket to System Administrators when it needs their authority. It moves to their queue, they resolve it,
+            and it leaves yours; your access doesn't change.
           </p>
-          <div className="field">
-            <label htmlFor={escalateRoleId}>Escalate to</label>
-            <select id={escalateRoleId} value={toRole} onChange={(event) => setToRole(event.target.value)}>
-              {Object.entries(ESCALATION_ROLES).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <p className="route-destination">
+            Destination: <strong>System Administrators</strong>
+          </p>
           <div className="field">
             <label htmlFor={escalateNoteId}>Evidence</label>
             <textarea
@@ -296,7 +303,7 @@ function TicketActions({ ticket, accountId, onUpdated }) {
           </div>
           <div>
             <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={() => run("escalate")}>
-              {busy === "escalate" ? "Escalating…" : `Escalate to ${ESCALATION_ROLES[toRole]}`}
+              {busy === "escalate" ? "Escalating…" : "Escalate to System Administrator"}
             </button>
           </div>
         </div>
